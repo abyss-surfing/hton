@@ -1115,4 +1115,13 @@ inventory. A private state file keeps stable per-credential random tokens. Caddy
 serves only exact subscription file paths from the read-only client page mount.
 
 
-The client page exposes the accepted AmneziaWG payload as an embedded .conf download alongside the HTTPS page URL.
+Each supported active credential on the client page exposes its accepted
+payload as a separate embedded download with a protocol-specific extension and
+a locally generated collapsible PNG QR of the same payload. The renderer uses
+the vendored `qrcodegen` module in byte mode and never calls a QR service.
+
+The minimum installer’s operator menu (OR-79) resolves optional protocol IDs,
+a private additive user roster and a website policy before applying the
+selected composition. The optional private profile inputs are `users`
+(a list of client names) and `site.githubRepository` (a public static GitHub
+repository). These fields remain in `.secrets/profile.yml`.

@@ -16,7 +16,10 @@ Implemented methods do not imply product/live acceptance.
 
 - `refresh(accepted snapshot, native observations, journal, Store) -> ClientPageReceipt or withdrawn`; the persisted receipt omits the bearer path and the in-memory return carries it to the route writer.
 
-For AmneziaWG entries, render shows the HTTPS page URL and embeds a .conf download from the accepted payload.
+For each supported active entry, render embeds a separate download from the
+accepted payload. The protocol determines the file extension. Render also
+embeds a locally generated collapsible PNG QR for the exact payload; the QR is
+omitted when the payload exceeds its byte capacity.
 
 ## Calls
 

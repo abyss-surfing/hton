@@ -77,7 +77,19 @@ public only on this explicitly enabled bearer route. The full URL is written to 
 private `.secrets/share/client-page.md` and is printed by a successful install
 in the local human summary (OR-64); JSON output and logs never contain it.
 
-Each active AmneziaWG row embeds a `.conf` download from the accepted client payload named `server-client-protocol.conf`. On browsers that support sharing this file type, a Share file button opens the system share sheet with the same file and filename. The complete HTML remains subject to the page byte limit.
+Each active supported row embeds its own download from the accepted client
+payload, named `server-client-protocol.ext`. The extensions are `.vpn` for
+Amnezia, `.conf` for AmneziaWG, `.hy2` for Hysteria2, `.txt` for the Telegram
+MTProto link, `.yaml` for Outline WSS, and `.vless` for VLESS. Browsers that
+support sharing the file open the system share sheet with the same content
+and filename. The complete HTML remains subject to the page byte limit.
+
+Each active row also shows a QR icon. The renderer encodes the exact accepted
+payload locally as a compact data-URI PNG (byte mode, medium error correction,
+4-module quiet zone) and places it in a collapsed disclosure block; clicking the
+icon expands a larger QR. No third-party QR service, external request or extra
+script is used, and the CSP admits only `data:` images. A payload beyond the QR
+byte capacity keeps its row and omits the QR.
 
 For each accepted VLESS or Hysteria2 credential, publish separate subscriptions for Incy and Happ. The Incy subscription also supports an accepted AmneziaWG configuration as a raw configuration body. Each subscription returns only the credential for its row. Subscribers with duplicate protocol credential IDs or shared authentication keys are excluded from subscription publication, even if their display labels differ. A CSPRNG generates a 192-bit bearer token per credential and app. The token persists across refreshes and credential updates. Removing the credential, disabling publication or rotating the page withdraws the old URLs on refresh.
 
@@ -108,7 +120,8 @@ private Markdown/Outline artifacts in the runtime secrets repository
 `<installation>/.secrets/share` (`0640`, group-readable, outside every site or
 page root) and copied into the source checkout `.secrets/share` when that private
 repository exists. Share output is one `<user>.md` bundle per user containing
-the Amnezia link, a matching Outline key and the shared MTProto/Hysteria links,
+the Amnezia link, matching Outline and personal Hysteria2 keys when configured,
+and the shared MTProto link,
 plus `client-page.md` with the bearer URL and an explicit warning that it is a
 secret. Protocol-per-file names are superseded (OR-58/D164). Publication is
 transactionally after success: a failed install writes nothing, and stale files

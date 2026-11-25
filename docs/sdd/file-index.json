@@ -14148,10 +14148,26 @@
         {"name": "render", "arguments": "plan, inventory", "returns": "escaped bounded HTML plus digest and headers"},
         {"name": "refresh", "arguments": "page_settings, inventory, store, save", "returns": "ClientPageReceipt or withdrawn"}
       ],
-      "logic": ["Escapes all values; forbids admin/secret payloads; bounded rows and bytes."],
+      "logic": ["Escapes all values; forbids admin/secret payloads; bounded rows and bytes.", "Renders each accepted payload as a protocol-specific download and a locally generated collapsible PNG QR; oversized payloads omit the QR."],
       "calls": [{"unit": "core.minimum.storage", "method": "Store"}],
       "calledBy": [
         {"unit": "core.minimum.install", "method": "refresh", "callerMethod": "refresh_client_page", "when": null}
+      ]
+    },
+    {
+      "id": "core.minimum.qrcodegen",
+      "path": "lib/minimum/qrcodegen.py",
+      "phase": "M1",
+      "kind": "source",
+      "purpose": "Vendored MIT QR Code generator used by the client page renderer",
+      "features": ["minimum-installation", "client-page"],
+      "methods": [
+        {"name": "encode_binary", "arguments": "data, ecl", "returns": "QrCode"}
+      ],
+      "logic": ["Offline byte-mode QR generation; no network request or third-party QR service."],
+      "calls": [],
+      "calledBy": [
+        {"unit": "core.minimum.client-page", "method": "encode_binary", "callerMethod": "_qr_png", "when": null}
       ]
     },
     {

@@ -28,9 +28,11 @@ MAX_BYTES = 2 * 1024 * 1024 * 1024
 # Deploy always delivers the Python minimum installer, its shell entrypoints and
 # the pinned image inventory. Rust/full-R1 sources, module descriptors, schemas,
 # build scripts and reference docs are not read at runtime.
-DIRECTORIES = ('bin', 'lib', 'scripts', 'services')
+DIRECTORIES = ('bin', 'lib', 'scripts')
 FILES = ('platform/etc/install.json', 'platform/images.lock.json', 'README.md', 'LICENSE',
-    '.secrets.example/profile.yml', '.secrets.example/images.lock.json')
+    '.secrets.example/profile.yml', '.secrets.example/images.lock.json',
+    'services/onomat/runtime/dns/python/dns.py',
+    'services/onomat/runtime/dns/etc/unbound.conf.template')
 DOC_FILES = ('docs/CLI.md', 'docs/MINIMUM-INSTALL.md', 'docs/SECRETS.md')
 EXCLUDED = {
     'scripts/install-ubuntu', 'scripts/install-unknown',
@@ -48,7 +50,7 @@ MANAGED_TOP = {PurePosixPath(name).parts[0] for name in (*DIRECTORIES, *FILES, *
 PRESERVED_TOP = {'config', 'work', 'host-access', '.secrets', 'libexec', 'deployments'}
 EXCLUDED_FILES = {'platform/etc/unbound/root.key'}
 PRIVATE_NAMES = {'.git', '.secrets', '.deploy'}
-REQUIRED = ('bin/hton', 'scripts/install', 'scripts/setup', 'scripts/deploy', 'scripts/secrets', 'scripts/update', 'lib/hton', 'lib/bootstrap', 'lib/install_config.py', 'lib/secrets_store.py', 'platform/etc/install.json', *('lib/minimum/' + name + '.py' for name in ('storage', 'docker', 'certificates', 'ingress', 'protocols', 'publication', 'http_challenge', 'migrations', 'configuration', 'managed_amnezia', 'host_access', 'access_links', 'client_page', 'install', 'clients', 'updates')))
+REQUIRED = ('bin/hton', 'scripts/install', 'scripts/setup', 'scripts/deploy', 'scripts/secrets', 'scripts/update', 'lib/hton', 'lib/bootstrap', 'lib/install_config.py', 'lib/secrets_store.py', 'platform/etc/install.json', *('lib/minimum/' + name + '.py' for name in ('storage', 'docker', 'certificates', 'ingress', 'protocols', 'publication', 'http_challenge', 'migrations', 'configuration', 'managed_amnezia', 'host_access', 'access_links', 'client_page', 'qrcodegen', 'install', 'clients', 'updates', 'website')))
 REQUIRED_EXECUTABLES = {'bin/hton', 'scripts/install', 'scripts/setup', 'scripts/deploy',
     'scripts/secrets', 'scripts/clients', 'scripts/update', 'scripts/usage'}
 

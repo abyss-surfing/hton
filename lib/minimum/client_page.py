@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import base64
 import datetime
-import html
 import hashlib
+import html
 import re
 import secrets
+import struct
+import zlib
 from collections import Counter
 from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
-import configuration
+import qrcodegen
 from storage import InstallError, digest
 
 MAX_ENTRIES = 256
@@ -20,6 +22,14 @@ SUBSCRIPTION_PREFIX = "/subscriptions/"
 SUBSCRIPTION_TOKEN = r"[A-Za-z0-9_-]{32}"
 _SUBSCRIPTION_STATE = "subscription-tokens.json"
 _SUBSCRIPTION_APPS = {"Incy": "incy://import/", "Happ": "happ://add/"}
+_KEY_EXTENSIONS = {
+    "amnezia": "vpn",
+    "amneziawg": "conf",
+    "hysteria": "hy2",
+    "mtproto": "txt",
+    "outline-wss": "yaml",
+    "vless": "vless",
+}
 RESERVED_PATHS = {"admin", "api", "acme", "share", "vpn", ".well-known"}
 
 _SHARE_SCRIPT = """document.querySelectorAll('a[download]').forEach((link) => {
@@ -46,12 +56,20 @@ document.querySelectorAll('a[data-import]').forEach((link) => {
 });"""
 _SHARE_HASH = base64.b64encode(hashlib.sha256(_SHARE_SCRIPT.encode()).digest()).decode()
 
+_QR_ICON = (
+    '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">'
+    '<g fill="none" stroke="currentColor" stroke-width="2">'
+    '<rect x="3" y="3" width="6" height="6"/><rect x="15" y="3" width="6" height="6"/>'
+    '<rect x="3" y="15" width="6" height="6"/></g>'
+    '<path fill="currentColor" d="M13 13h3v3h-3zM18 13h3v3h-3zM13 18h3v3h-3zM18 18h3v3h-3z"/></svg>'
+)
+
 HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
     "X-Robots-Tag": "noindex, nofollow, noarchive",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; "
+    "Content-Security-Policy": "default-src 'none'; img-src data:; frame-ancestors 'none'; "
         f"base-uri 'none'; form-action 'none'; script-src 'sha256-{_SHARE_HASH}'; "
         "style-src 'unsafe-inline'",
 }
@@ -117,6 +135,47 @@ def _is_forbidden(entry) -> bool:
     return False
 
 
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    return (struct.pack(">I", len(data)) + kind + data
+            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+
+def _qr_png(content: str) -> str:
+    """Return a compact base64 PNG QR for the exact client payload."""
+    try:
+        code = qrcodegen.QrCode.encode_binary(
+            content.encode("utf-8"), qrcodegen.QrCode.Ecc.MEDIUM)
+    except (qrcodegen.DataTooLongError, ValueError):
+        return ""
+    size = code.get_size()
+    border = 4
+    span = size + border * 2
+    stride = (span + 7) // 8
+    rows = []
+    for y in range(span):
+        row = bytearray(b"\xff" * stride)
+        if border <= y < border + size:
+            for x in range(border, border + size):
+                if code.get_module(x - border, y - border):
+                    row[x >> 3] &= ~(0x80 >> (x & 7))
+        rows.append(b"\x00" + row)
+    header = struct.pack(">IIBBBBB", span, span, 1, 0, 0, 0, 0)
+    png = (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header)
+           + _png_chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
+           + _png_chunk(b"IEND", b""))
+    return base64.b64encode(png).decode("ascii")
+
+
+def _qr_details(content: str) -> str:
+    encoded = _qr_png(content)
+    if not encoded:
+        return ""
+    return (
+        '<details class="qr"><summary title="Show QR code" aria-label="Show QR code">'
+        + _QR_ICON + '</summary><div class="qr-box"><img class="qr-code" '
+        + 'src="data:image/png;base64,' + encoded + '" alt="QR code"></div></details>')
+
+
 def plan(page_settings, inventory, host_policy=None, reserved_paths=()) -> ClientPagePlan:
     """Pure plan from validated settings and a typed client inventory."""
     path = _field(page_settings, "path", "")
@@ -168,16 +227,19 @@ def render(plan_value: ClientPagePlan, inventory, subscriptions=None) -> ClientP
             payload = bytes(payload).decode("utf-8", "replace")
         content = str(payload)
         cell = "<pre>" + html.escape(content) + "</pre>"
-        if protocol == "amneziawg":
+        if protocol in _KEY_EXTENSIONS:
             host = _field(entry, "siteHost")
             filename = "-".join(
                 re.sub(r"[^\w.-]+", "-", str(part or "")).strip(".-_")[:64] or fallback
                 for part, fallback in ((host, "server"), (label, "client"), (protocol, "vpn"))
             )
             encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
-            cell = (
-                '<a download="' + html.escape(filename) + '.conf" href="data:application/octet-stream;base64,'
-                + encoded + '">Download .conf</a>')
+            extension = _KEY_EXTENSIONS[protocol]
+            download = (
+                '<a download="' + html.escape(filename) + f'.{extension}" '
+                'href="data:application/octet-stream;base64,'
+                + encoded + f'">Download .{extension}</a>')
+            cell = download if protocol == "amneziawg" else cell + download
         if subscriptions:
             for app, scheme in _SUBSCRIPTION_APPS.items():
                 token = subscriptions.get((protocol, _field(entry, "credentialId"), app))
@@ -186,6 +248,7 @@ def render(plan_value: ClientPagePlan, inventory, subscriptions=None) -> ClientP
                     cell += (
                         f'<div><a data-import="{scheme}" href="{path}">Open in {app}</a>'
                         f' · <a href="{path}">{app} subscription URL</a></div>')
+        cell += _qr_details(content)
         rows.append(
             "<tr><td>" + html.escape(str(protocol))
             + "</td><td>" + html.escape(str(label))
@@ -197,7 +260,13 @@ def render(plan_value: ClientPagePlan, inventory, subscriptions=None) -> ClientP
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         "<title>Client access</title>"
         "<style>body{font-family:system-ui,sans-serif;margin:2rem;color:#111}"
-        "pre{white-space:pre-wrap;word-break:break-all;background:#f4f4f4;padding:.5rem}</style>"
+        "pre{white-space:pre-wrap;word-break:break-all;background:#f4f4f4;padding:.5rem}"
+        ".qr{margin:.5rem 0}.qr>summary{display:inline-flex;align-items:center;cursor:pointer;"
+        "list-style:none;padding:.15rem .35rem;border:1px solid #bbb;border-radius:.25rem;background:#fafafa}"
+        ".qr>summary::-webkit-details-marker{display:none}.qr>summary:hover{background:#eee}"
+        ".qr-box{margin-top:.5rem;padding:.5rem;background:#fff;border:1px solid #bbb;"
+        "border-radius:.25rem;display:inline-block;max-width:100%}"
+        ".qr-code{display:block;width:min(320px,80vw);height:auto;image-rendering:pixelated}</style>"
         "</head><body><h1>Client access</h1>"
         "<p>Coverage: " + html.escape(plan_value.coverage)
         + ". Generated: " + html.escape(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))

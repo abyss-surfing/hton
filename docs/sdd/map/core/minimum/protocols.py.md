@@ -17,8 +17,9 @@ This contract does not assert implemented methods or authorize execution.
 - `client_inventory(accepted protocol receipts, scoped client keys, labels) -> typed ClientCredentialInventory`.
 
 AmneziaWG2 uses `hton0.conf` and listens on container UDP/51820. The stable
-public UDP port is used for the Docker publication and guest endpoint. The
-native receipt binds the immutable server artifact; the peer key store remains
+public UDP port is used for the Docker publication and guest endpoint. A guest
+endpoint uses a hostname or an explicit IP literal, with brackets around IPv6.
+The native receipt binds the immutable server artifact; the peer key store remains
 separate so peer changes can be prepared alongside an accepted generation.
 
 ## Calls

@@ -367,7 +367,8 @@ disabled.
   The secret is generated once and reused; no silent reroll. Success requires the
   container to stay running and accept a loopback TCP connection. Telegram client
   interoperability remains a real-client acceptance step, not inferred from a port.
-- Hysteria2: pinned server, explicit public UDP port (default 443), password auth,
+- Hysteria2: pinned server, explicit public UDP port (default 443), personal
+  `userpass` credentials on installs with a deploy roster,
   the existing site certificate mounted read-only and a site masquerade proxy.
   Validation starts the real server in an isolated network namespace. Functional
   acceptance uses a real client SOCKS listener and relays a request through QUIC.
@@ -443,3 +444,15 @@ secret inventory and client-page row keep the credential id. The ready summary,
 `native_share_links`, `.secrets/share` publication, client-page refresh and
 `scripts/clients add` use the same precedence; changing the label rewrites
 generated links, never the running native client list or keys.
+
+### Interactive installation choices (OR-79)
+
+The minimum installer collects protocol, user, then website choices. All
+protocols selects the supported catalogue and Custom asks once per protocol.
+Explicit `--with` or `--without` controls protocol selection directly.
+Basic retains admitted native clients. All adds missing names from private
+`.secrets/profile.yml` and derives protocol peers through the existing native
+client inventory. Existing client identities and credentials are retained.
+Website Default reads `site.githubRepository` from the private profile and
+stages the static tree beneath `/var/www/html`. Website None selects the
+existing 403 response. Automated operation reads the persisted runtime choices.

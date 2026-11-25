@@ -42,6 +42,7 @@ import migrations
 import protocols
 import publication
 import storage
+import website
 import updates
 from storage import InstallError, Store, digest, document
 
@@ -308,6 +309,42 @@ def prompt(label, default=""):
     if len(value) > 1024:
         raise InstallError("Installation input exceeds its bound")
     return value or default
+
+
+def install_choice(label, default, choices):
+    while True:
+        answer = prompt(label, default).casefold()
+        if answer in choices:
+            return choices[answer]
+        print("Choose one of the displayed options.", file=sys.stderr)
+
+
+def install_selection(root, args, state):
+    from secrets_store import user_names
+
+    enabled = protocols.selected(root, args.with_features, args.without_features, state=state)
+    if not interactive_install(args) or getattr(args, "yes", False):
+        return enabled, user_names(ROOT)
+    if args.with_features is None and args.without_features is None:
+        mode = install_choice("Installation settings [A]ll/[C]ustom", "A",
+            {"a": "all", "all": "all", "c": "custom", "custom": "custom"})
+        if mode == "all":
+            enabled = set(protocols.PROTOCOLS)
+        else:
+            selected = set()
+            for protocol in protocols.PROTOCOLS:
+                if install_choice(protocol + " [Y]es/[N]o", "Y" if protocol in enabled else "N",
+                        {"y": True, "yes": True, "n": False, "no": False}):
+                    selected.add(protocol)
+            enabled = selected
+    mode = install_choice("Users [B]asic/[A]ll", "B",
+        {"b": "basic", "basic": "basic", "a": "all", "all": "all"})
+    users = user_names(ROOT) if mode == "all" else ()
+    args.website_mode = install_choice("Website /var/www/html [D]efault/[N]one", "D",
+        {"d": "default", "default": "default", "n": "none", "none": "none"})
+    progress(args, "Optional protocols: " + (", ".join(sorted(enabled)) or "none")
+        + ". Users: " + mode + (" (" + str(len(users)) + " profiles)" if mode == "all" else "") + ". Website: " + args.website_mode + ".")
+    return enabled, users
 
 
 def consent_scope(value, native, port):
@@ -639,7 +676,7 @@ class Installation:
     def replacement_native_digest(self):
         return self.state.get("replacementNativeDigest") or self.state["nativeDigest"]
 
-    def check_foreign(self, identifier, *, replacement=False):
+    def check_foreign(self, identifier, *, replacement=False, native_digests=None):
         original = self.original()
         current = docker.inspect(identifier)
         if current["Image"] != (self.state["snapshotImage"] if replacement else original["Image"]):
@@ -663,7 +700,7 @@ class Installation:
         if current["Name"] not in allowed or current["State"].get("Paused") or current["State"].get("Restarting") or current["State"].get("Dead"):
             raise InstallError("Foreign identity/runtime drift")
         expected_native = self.replacement_native_digest() if replacement else self.original_native_digest()
-        if digest(docker.native_config(identifier)) != expected_native:
+        if digest(docker.native_config(identifier)) not in (native_digests or (expected_native,)):
             raise InstallError("Native keys or configuration changed; originals retained")
         return current
 
@@ -783,7 +820,7 @@ class Installation:
                 self.state.pop("nativeMigration", None)
                 self.state.pop("nativeMigrationPending", None)
                 self.state["legacySniRestored"] = migration["digest"]
-            else:
+            elif not migration.get("clientsOnly"):
                 self.state["nativeMigration"] = {"names": migration["names"], "dest": migration["dest"],
                     "fromDigest": migration["previousDigest"], "toDigest": migration["digest"]}
                 self.state.pop("nativeMigrationPending", None)
@@ -792,7 +829,18 @@ class Installation:
             return
         if observed != migration["previousDigest"]:
             raise InstallError("Native configuration changed before migration")
-        self.work.write("native/migrated.json" if legacy else "native/previous.json", old)
+        if migration.get("addsUsers"):
+            self.work.write("native/users-previous.json", old)
+            self.state["nativeUsersRollback"] = {
+                "previousDigest": migration["previousDigest"], "candidateDigest": migration["digest"],
+                "running": current["State"]["Running"],
+                "fields": {key: self.state[key] for key in ("replacementNativeDigest",
+                    "nativeDigest", "nativeStructureDigest", "nativeMigration", "legacySniRestored")
+                    if key in self.state},
+            }
+            self.save()
+        if not migration.get("clientsOnly"):
+            self.work.write("native/migrated.json" if legacy else "native/previous.json", old)
         self.validate_native_bytes(new)
         running = current["State"]["Running"]
         if running:
@@ -810,7 +858,7 @@ class Installation:
             self.state.pop("nativeMigration", None)
             self.state.pop("nativeMigrationPending", None)
             self.state["legacySniRestored"] = migration["digest"]
-        else:
+        elif not migration.get("clientsOnly"):
             self.state["nativeMigration"] = {"names": migration["names"], "dest": migration["dest"],
                 "fromDigest": migration["previousDigest"], "toDigest": migration["digest"]}
             self.state.pop("nativeMigrationPending", None)
@@ -821,6 +869,8 @@ class Installation:
                 if docker.inspect(identifier)["State"].get("Running"):
                     return
                 time.sleep(0.2)
+            if migration.get("addsUsers"):
+                raise InstallError("Native service did not start with the selected users")
             docker.replace_native_config(identifier, self.work.root / "native/previous.json")
             self.state["replacementNativeDigest"] = migration["previousDigest"]
             if self.state.get("hasCommitted"):
@@ -830,6 +880,34 @@ class Installation:
             self.save()
             docker.command("container", "start", identifier)
             raise InstallError("Migrated native service did not stay running; previous configuration restored")
+
+    def rollback_native_users(self):
+        pending = self.state.get("nativeUsersRollback")
+        if pending is None:
+            return
+        identifier = self.state["replacement"]
+        value = self.check_foreign(identifier, replacement=True,
+            native_digests=(pending["previousDigest"], pending["candidateDigest"]))
+        observed = digest(docker.native_config(identifier))
+        if observed == pending["candidateDigest"]:
+            previous = self.work.read("native/users-previous.json")
+            if previous is None or digest(previous) != pending["previousDigest"]:
+                raise InstallError("Native user recovery material differs")
+            if value["State"]["Running"]:
+                docker.command("container", "stop", "--time", "10", identifier)
+            docker.replace_native_config(identifier, self.work.root / "native/users-previous.json")
+            if digest(docker.native_config(identifier)) != pending["previousDigest"]:
+                raise InstallError("Native user recovery configuration differs after transfer")
+        elif observed != pending["previousDigest"]:
+            raise InstallError("Native configuration changed before user recovery")
+        if pending["running"] and not docker.inspect(identifier)["State"]["Running"]:
+            docker.command("container", "start", identifier)
+        for key in ("replacementNativeDigest", "nativeDigest", "nativeStructureDigest",
+                "nativeMigration", "legacySniRestored"):
+            self.state.pop(key, None)
+        self.state.update(pending["fields"])
+        self.state.pop("nativeUsersRollback")
+        self.recovery_save()
 
     def rollback(self):
         if os.getpgrp() != os.getpid():
@@ -841,6 +919,7 @@ class Installation:
         self.state["phase"] = "recovery"
         self.recovery_save()
         ingress.cleanup_temporary_jobs(self.work, self.state, self.recovery_save)
+        self.rollback_native_users()
         protocols.rollback_candidates(self.work, self.state)
         for role, identifier in self.state.get("candidateIngress", {}).items():
             value = ingress.owned(self.state, identifier, role)
@@ -984,6 +1063,7 @@ class Installation:
             self.state["nativeDigest"] = self.replacement_native_digest()
             self.state["hasCommitted"], self.state["phase"], self.state["lease"] = True, "committed", 0
             self.state["replacementFingerprint"] = state_fingerprint(self.state, docker.inspect(self.state["replacement"]))
+            self.state.pop("nativeUsersRollback", None)
             self.save()
             timer("recovery", False)
             timer("renew", True)
@@ -994,7 +1074,7 @@ class Installation:
 
 
 def progress(args, text):
-    if not args.quiet and not getattr(args, "json", False):
+    if not getattr(args, "quiet", False) and not getattr(args, "json", False):
         print("STEP: " + text, file=sys.stderr, flush=True)
 
 
@@ -1043,30 +1123,35 @@ def protocol_page_entries(protocol_plan, domain, names=None):
                     "host": awg.get("domain", domain), "payload": awg["clients"][name]})
             except (access_links.IncompatibleExport, KeyError):
                 continue
-            entry = _entry_from_artifact("amneziawg", credential_id, display, artifacts)
-            entry["siteHost"] = domain
-            entries.append(entry)
+            entries.append(_entry_from_artifact("amneziawg", credential_id, display, artifacts))
     mtproto = (protocol_plan or {}).get("mtproto")
     if mtproto and domain:
+        display = label("mtproto", "MTProto (shared)")
         try:
             artifacts = access_links.encode({"kind": "guest", "protocol": "mtproto",
-                "credentialId": "mtproto", "displayName": label("mtproto", "MTProto"),
-                "host": domain, "secret": mtproto["secret"], "port": 443})
-            entries.append(_entry_from_artifact("mtproto", "mtproto",
-                label("mtproto", "MTProto"), artifacts))
+                "credentialId": "mtproto", "displayName": display,
+                "host": mtproto.get("server", domain), "secret": mtproto["secret"], "port": 443})
+            entries.append(_entry_from_artifact("mtproto", "mtproto", display, artifacts))
         except (access_links.IncompatibleExport, KeyError):
             pass
     hysteria = (protocol_plan or {}).get("hysteria")
     if hysteria and domain:
-        try:
-            artifacts = access_links.encode({"kind": "guest", "protocol": "hysteria",
-                "credentialId": "hysteria", "displayName": label("hysteria", "Hysteria"),
-                "host": hysteria.get("domain", domain), "secret": hysteria["password"],
-                "port": hysteria["port"]})
-            entries.append(_entry_from_artifact("hysteria", "hysteria",
-                label("hysteria", "Hysteria"), artifacts))
-        except (access_links.IncompatibleExport, KeyError):
-            pass
+        users = hysteria.get("users") or {None: hysteria.get("password")}
+        for name, auth in users.items():
+            credential_id = "hysteria-" + name if name is not None else "hysteria"
+            display = label(credential_id, name or "Hysteria")
+            try:
+                artifacts = access_links.encode({"kind": "guest", "protocol": "hysteria",
+                    "credentialId": credential_id, "displayName": display,
+                    "host": hysteria.get("domain", domain), "secret": auth, "port": hysteria["port"]})
+            except (access_links.IncompatibleExport, KeyError):
+                continue
+            entry = _entry_from_artifact("hysteria", credential_id, display, artifacts)
+            if name is not None:
+                entry["clientName"] = name
+            entries.append(entry)
+    for entry in entries:
+        entry["siteHost"] = domain
     return entries
 
 
@@ -1102,7 +1187,9 @@ def refresh_client_page(config, work, state, protocol_plan=None):
         except (InstallError, OSError):
             native = [{"credentialId": "native-amnezia", "protocol": "vless",
                 "status": "unavailable", "payload": None}]
-    return client_page.refresh(page, protocol_entries + native, work)
+    inventory = [{**entry, "siteHost": entry.get("siteHost") or state.get("siteDomain")}
+                 if isinstance(entry, dict) else entry for entry in protocol_entries + native]
+    return client_page.refresh(page, inventory, work)
 
 
 def apex_server_names(domain, names):
@@ -1134,39 +1221,43 @@ def reality_certificate_names(domain, names):
 
 
 def resolve_site_root(document_root, domain, args):
-    """Resolve the website root, asking once about a detected existing site.
-
-    An explicit `core.site.root` is authoritative. Otherwise a detected
-    `/var/www/html` or `/var/www` site is adopted after one interactive question
-    (default yes); the decision is persisted so later runs never ask again. A
-    declined choice stores `core.site.useExisting: false` and serves the
-    placeholder. Quiet, JSON and renewal runs never prompt and adopt the detected
-    site; with no detected site the placeholder is used.
-    """
+    """Select the saved root, a staged repository, or the placeholder."""
     core = document_root.setdefault("core", {}) if isinstance(document_root, dict) else {}
     if not isinstance(core, dict):
         raise InstallError("core must be a mapping")
     site = core.setdefault("site", {})
     if not isinstance(site, dict):
         raise InstallError("core.site must be a mapping")
+    mode = getattr(args, "website_mode", None)
+    if mode == "none":
+        site["useExisting"] = False
+        return None
+    if mode == "default":
+        from secrets_store import website_repository
+
+        repository = website_repository(ROOT)
+        if repository:
+            destination = website.stage(repository)
+            site.update({"root": str(destination), "useExisting": True})
+            return destination
+        site["useExisting"] = True
+        progress(args, "Website repository is absent from the private profile; checking the local website.")
+    if site.get("useExisting") is False:
+        return None
     configured = site.get("root")
     if configured not in (None, ""):
         return ingress.site_root(configured)
-    if site.get("useExisting") is False:
-        return None
     detected = ingress.site_root(None)
     if detected is None:
         return None
-    adopt = True
-    if interactive_install(args) and not getattr(args, "yes", False):
+    if mode is None and interactive_install(args) and not getattr(args, "yes", False):
         answer = prompt("Use the existing website at " + str(detected)
             + " as the default site on " + domain + "? [Y/n]", "Y")
-        adopt = answer.strip().lower() in ("", "y", "yes")
-    if adopt:
-        site["root"] = str(detected)
-        return detected
-    site["useExisting"] = False
-    return None
+        if answer.strip().lower() in ("n", "no"):
+            site["useExisting"] = False
+            return None
+    site["root"] = str(detected)
+    return detected
 
 
 _CLIENT_PAGE_BLOCK = re.compile(r"^(\s*)clientAccessPage\s*:\s*(?:#.*)?$")
@@ -1267,7 +1358,10 @@ def secret_share_artifacts(protocol_plan, domain, native_entries=(), page_path="
         elif protocol == "mtproto":
             shared.append(("MTProto", payload, ""))
         elif protocol == "hysteria":
-            shared.append(("Hysteria", payload, ""))
+            if identity := entry.get("clientName"):
+                user(identity, display(credential_id, identity))["sections"].append(("Hysteria", payload, ""))
+            else:
+                shared.append(("Hysteria", payload, ""))
 
     page = ""
     artifacts = {}
@@ -1681,7 +1775,9 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
     domain = state["siteDomain"]
     email = state["certificateEmail"]
     test_tunnel = configure_test_tunnel(root, args, domain)
-    enabled = protocols.selected(root, args.with_features, args.without_features, state=state)
+    enabled, profile_names = install_selection(root, args, state)
+    configured_site = resolve_site_root(root, domain, args)
+    body = ingress.webroot(str(configured_site) if configured_site is not None else None)
     if pins_override is not None:
         pins = dict(pins_override)
     else:
@@ -1753,6 +1849,10 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
             if error.reason != "The container no longer exists.":
                 raise
             recreate = True
+        if profile_names and not recreate:
+            native_bytes = native_bytes if native_bytes is not None else docker.native_config(existing)
+            existing_names = set(clients.names(clients.document(native_bytes)))
+            recreate = any(name not in existing_names for name in profile_names)
         if recreate:
             if native_bytes is not None:
                 live_material = managed_amnezia.native_material(native_bytes)
@@ -1774,7 +1874,7 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
     if not existing or recreate:
         try:
             receipt = managed_amnezia.prepare(plan, work, site_port=state["sitePort"],
-                domain=domain, material=live_material)
+                domain=domain, material=live_material, user_names=profile_names)
         except BaseException:
             state.pop("previousNative", None)
             raise
@@ -1820,15 +1920,14 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
             challenge=challenge, http_settings=certificate_settings.get("http", {}),
             names=list(request_names), wildcard=wildcard)
 
-        configured_site = resolve_site_root(root, domain, args)
-        body = ingress.webroot(str(configured_site) if configured_site is not None else None)
         native_server = json.loads(docker.native_config(container))
         mtg_port = protocols.mtproto_port(state, values) if "mtproto" in enabled else None
         protocol_plan = protocols.plan(config, work, state, pins, domain, list(plan.server_names),
             enabled, args, values, ask=prompt if interactive else (lambda _label, default: default),
             confirm=lambda label: interactive and prompt(label, "N").lower() in ("y", "yes"),
             native_server=native_server, chain_sni=None, site_port=state["sitePort"],
-            migrate_native=False, bridge_gateway=bridge_gateway, mtg_port=mtg_port)
+            migrate_native=False, bridge_gateway=bridge_gateway, mtg_port=mtg_port,
+            profile_users=profile_names)
         validate_test_tunnel(test_tunnel, [
             domain, *aliases, *plan.server_names,
             *([protocol_plan["mtproto"]["camouflage"]] if protocol_plan.get("mtproto") else []),
@@ -2197,12 +2296,12 @@ def main(argv=None):
             raise InstallError("Unsupported root configuration version; original retained")
         if root.get("installation", {}).get("systemd") is False:
             raise InstallError("Minimum installation requires its independent recovery units; saved systemd setting was retained")
+        enabled_protocols, profile_names = install_selection(root, args, state)
         config = config or Store(ROOT / "config", create=True)
         ensure_client_page_path(root, args, config)
         page_value = (root.get("core") or {}).get("clientAccessPage") or {}
         page_enabled = isinstance(page_value, dict) and isinstance(page_value.get("path"), str) and bool(page_value.get("path"))
         page_refresh = page_value.get("refreshSeconds", 60) if isinstance(page_value, dict) else 60
-        enabled_protocols = protocols.selected(root, args.with_features, args.without_features, state=state)
         saved_core = root.get("core", {})
         saved_domain = (saved_core.get("edge", {}).get("domains") or [None])[0]
         saved_email = saved_core.get("certificates", {}).get("email")
@@ -2303,6 +2402,9 @@ def main(argv=None):
                 + "Restore the previous native configuration for backward compatibility? [Y/n]", "Y")
             if answer.lower() not in ("n", "no"):
                 native_names = restored_names
+                restored = json.loads(previous)
+                restored["inbounds"][0]["settings"]["clients"] = json.loads(current_native_bytes)["inbounds"][0]["settings"]["clients"]
+                previous = clients.encode(restored)
                 native_restore = {"content": previous, "digest": digest(previous),
                     "previous": current_native_bytes, "previousDigest": digest(current_native_bytes),
                     "names": restored_names, "dest": restored_reality.get("dest")}
@@ -2387,11 +2489,23 @@ def main(argv=None):
         pins = resolve_pins(pins_raw, required_images, allow_cached=args.action == "install")
         migrations.apply(work, config, state, operation.save)
         native_server = json.loads(docker.native_config(state.get("replacement") or value["Id"]))
+        existing_clients = clients.names(native_server) if profile_names else ()
+        add_users = any(name not in existing_clients for name in profile_names)
+        if add_users:
+            for name in profile_names:
+                if name not in existing_clients:
+                    clients.add(native_server, name)
+            if native_restore is not None:
+                restored = json.loads(native_restore["content"])
+                restored["inbounds"][0]["settings"]["clients"] = native_server["inbounds"][0]["settings"]["clients"]
+                content = clients.encode(restored)
+                native_restore.update(content=content, digest=digest(content))
         protocol_plan = protocols.plan(config, work, state, pins, domain, native_names,
             enabled_protocols, args, values, ask=prompt if interactive else (lambda _label, default: default),
             confirm=lambda label: interactive and prompt(label, "N").lower() in ("y", "yes"),
             native_server=native_server, chain_sni=chain_sni, site_port=site_port,
-            migrate_native=migrate_native, bridge_gateway=bridge_gateway, mtg_port=mtg_port)
+            migrate_native=migrate_native, bridge_gateway=bridge_gateway, mtg_port=mtg_port,
+            profile_users=profile_names)
         plan_native = protocol_plan.get("native") if migrate_native else None
         active_names = plan_native["names"] if plan_native else native_names
         native_migration = None
@@ -2401,6 +2515,13 @@ def main(argv=None):
                 "names": plan_native["names"], "dest": plan_native["dest"]}
             state["nativeMigrationPending"] = {"names": plan_native["names"], "dest": plan_native["dest"],
                 "fromDigest": digest(current_native_bytes), "toDigest": plan_native["digest"]}
+        if add_users and native_migration is None and native_restore is None:
+            content = clients.encode(native_server)
+            native_migration = {"content": content, "digest": digest(content),
+                "previous": current_native_bytes, "previousDigest": digest(current_native_bytes),
+                "clientsOnly": True}
+        if add_users:
+            (native_restore or native_migration)["addsUsers"] = True
         if not native_migration and native_restore is None:
             state.pop("nativeMigrationPending", None)
         if chain_sni:

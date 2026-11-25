@@ -1151,3 +1151,27 @@ The full-R1 functional scenarios belong in Tartarus when implemented.
 The installer and its helpers live in `lib/minimum/`. The Styx receiver
 compiler lives in `lib/styx_receiver.py`. Deployment copies both through the
 existing `lib/` closure and prunes the former managed `python/` directory.
+
+### Interactive server installation choices (OR-79, 2026-11-26)
+
+All selects the supported optional protocols and Custom starts each question
+from the resolved saved choice. Basic preserves the existing native clients or
+the first-install client. All adds missing users from the private profile.
+The installer stages a public static GitHub repository under `/var/www/html`
+and mounts the checked content read-only. None keeps the HTTPS 403 page.
+
+### Separate protocol key downloads (OR-80, 2026-11-26)
+
+The shared client access page derives its rows from the accepted client
+inventory. Each supported active credential has its own download in the
+protocol's client format. The renderer reuses each accepted payload as-is.
+
+### Deploy profile roster and personal credentials (OR-81, 2026-11-26)
+
+Unattended deploy reads `users` from the private HTON profile, as does the
+interactive All users choice. VLESS and AmneziaWG use native user identities.
+Outline adds missing named keys alongside existing credentials. Hysteria2 uses
+`userpass` on installs with a deploy roster and keeps the personal credentials
+on subsequent installs. Deploying this mode replaces the old shared password
+with personal keys. MTProto remains shared until the multi-secret backend or
+listener design is resolved.

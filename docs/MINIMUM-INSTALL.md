@@ -141,7 +141,8 @@ renewal never migrates or restores.
   completion and written to `work/minimum/share/mtproto.txt` (0640
   `root:hton`, readable by the `hton` group).
 - Hysteria2 uses the pinned Hysteria server image on UDP/8443 (override with
-  `--hysteria-port`), password authentication and the existing trusted site
+  `--hysteria-port`), personal credentials when installed with a deploy roster,
+  and the existing trusted site
   certificate. It masquerades unauthenticated QUIC as the site. The authenticated
   client probe runs during cutover. The link is written to
   `work/minimum/share/hysteria.txt` (0640 `root:hton`).
@@ -277,7 +278,8 @@ credential links. Each guest `vless://` URI is written to
 also lists the current native clients. After a successful install, the same
 accepted guest inventory is published to `/opt/hton/.secrets/share` and to the
 source checkout `.secrets/share` when present: one `<user>.md` per user with the
-Amnezia link, matching Outline key, AmneziaWG `.conf` and the shared MTProto/Hysteria links, plus
+Amnezia link, matching Outline key, AmneziaWG `.conf`, the matching Hysteria2
+link when personal credentials are configured, and the shared MTProto link, plus
 `client-page.md` with the generated `https://<domain>/<secret-path>` URL. These files are `0640`, stay outside the
 site and page roots, and are removed or replaced only after another successful
 publication; a failed install writes nothing. Browser access to the page is

@@ -54,7 +54,8 @@ SECTIONS = (
     ("root", "Root config: instance, site domains/SNI, edge port, certificate, DNS, client page."),
     ("modules", "Module settings: enablement, names/SNI, ports and mode."),
     ("secrets", "Secret values (DNS/ACME, managed admin key, Hysteria password, Outline paths)."),
-    ("site", "Optional web-root content (indexHtml)."),
+    ("site", "Optional static GitHub repository and web-root settings."),
+    ("users", "Optional list of local user names for installation."),
 )
 
 
@@ -119,6 +120,36 @@ def _private_write(path: Path, data: bytes) -> None:
         os.close(fd)
     os.replace(temporary, path)
     os.chmod(path, 0o600)
+
+
+def user_names(root):
+    """Read the optional private roster without exposing names in diagnostics."""
+    from clients import ClientError, validate
+
+    path = profile_path(root)
+    if not path.exists():
+        return ()
+    users = _load(path).get("users", [])
+    if not isinstance(users, list) or len(users) > 256:
+        raise InstallError("Profile users must be a list of up to 256 names")
+    try:
+        names = tuple(validate(name) for name in users)
+    except ClientError as error:
+        raise InstallError("Profile users contains an invalid name") from error
+    if len(set(names)) != len(names):
+        raise InstallError("Profile users contains duplicate names")
+    return names
+
+
+def website_repository(root):
+    """Read the repository only from the private installation profile."""
+    path = profile_path(root)
+    if not path.exists():
+        return None
+    site = _load(path).get("site", {})
+    if not isinstance(site, dict):
+        raise InstallError("Profile site must be a mapping")
+    return site.get("githubRepository")
 
 
 def _write_profile(root, data) -> None:
@@ -186,8 +217,7 @@ def status(root) -> dict:
     if data is None or data.get("schemaVersion") != 1:
         repo_complete = False
     for name, description in SECTIONS:
-        present = isinstance((data or {}).get(name), dict) if name != "site" else (
-            isinstance((data or {}).get("site"), dict))
+        present = isinstance((data or {}).get(name), list if name == "users" else dict)
         if name in ("root", "modules") and not present:
             repo_complete = False
         entries.append({"path": name, "description": description, "present": present})

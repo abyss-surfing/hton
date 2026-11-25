@@ -20,3 +20,22 @@ Linux and macOS only. The entry point is a Bash launcher and is not available on
 ## Project script
 
 [`scripts/install`](../../scripts/install)
+
+### Interactive choices
+
+1. **Installation settings** defaults to **All**, which enables the four optional
+   protocols. **Custom** asks about each protocol, with the saved selection as
+   the starting point. Explicit `--with` or `--without` supplies the protocol
+   choice directly to the HTON installer.
+2. **Users** defaults to **Basic**, which keeps the existing clients or the
+   initial client on a new managed install. **All** adds missing names from the
+   top-level `users` list in the private `.secrets/profile.yml`.
+3. **Website** defaults to **Default**, which stages the default branch of the
+   public static GitHub repository in `site.githubRepository`. Use `owner/repo`
+   or `https://github.com/owner/repo`. The archive needs an `index.html` or
+   `index.htm` at its root. Without a repository setting, the installer checks
+   the configured or local site. **None** serves the HTTPS 403 page.
+
+For a Tartarus deploy use the server checkout’s private HTON profile. The
+existing `scripts/deploy --with-secrets` option delivers local secrets to the
+server. `--yes` skips these menus and uses the existing unattended selection.

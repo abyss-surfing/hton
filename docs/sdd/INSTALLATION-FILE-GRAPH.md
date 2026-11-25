@@ -125,6 +125,7 @@ second controller imported by the minimum installer.
 | File(s) | Sole package | Responsibility |
 |---|---|---|
 | lib/install_config.py | M1-E | Existing install-root input only; preserve target restrictions, no page secret parsing in shell |
+| lib/minimum/qrcodegen.py | M1-D | Vendored MIT QR Code generator; offline byte-mode encoding for the client page only |
 | hton.example.yaml; docs/examples/hton.future.yaml | M1-A | Root design examples; `clientAccessPage.path` is absent for automatic publication, explicit `""` is opt-out |
 | docs/examples/config/modules/foreign-amnezia.yaml; mtproto.yaml; outline-wss.yaml; hysteria.yaml (same directory) | M1-A | Module examples synchronized to typed schemas |
 | docs/sdd/file-index.json; docs/sdd/module-index.json | M1-E | Materialize this Markdown delta and reciprocal projections during implementation |

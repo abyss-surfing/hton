@@ -227,7 +227,7 @@ def _payload(work, plan_value: ManagedAmneziaPlan, material: dict, config: bytes
 
 
 def prepare(plan_value: ManagedAmneziaPlan, work, journal=None, dest=None,
-            dns_address="127.0.0.1", material=None, save=None, site_port=9443, domain=None) -> dict:
+            dns_address="127.0.0.1", material=None, save=None, site_port=9443, domain=None, user_names=()) -> dict:
     """Generate once, stage protected native files, then create the container."""
     if plan_value.mode != "provision":
         raise ManagedAmneziaError("unsupported: prepare requires provision mode")
@@ -240,6 +240,16 @@ def prepare(plan_value: ManagedAmneziaPlan, work, journal=None, dest=None,
     for key in ("privateKey", "publicKey", "shortId", "uuid"):
         if not isinstance(material.get(key), str) or not material[key]:
             raise ManagedAmneziaError("recoveryRequired: managed key material is incomplete")
+    if user_names:
+        import clients
+
+        seed = {"inbounds": [{"settings": {"clients": copy.deepcopy(material.get("clients") or [
+            {"id": material["uuid"], "email": plan_value.client_name or "guest", "flow": clients.FLOW}])}}]}
+        existing = set(clients.names(seed))
+        for name in user_names:
+            if name not in existing:
+                clients.add(seed, name)
+        material = {**material, "clients": seed["inbounds"][0]["settings"]["clients"]}
     arguments = ["container", "create", "--pull", "never", "--network", "bridge",
         "--restart", "no", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
         "--publish", "127.0.0.1:" + str(plan_value.host_port) + ":443/tcp",

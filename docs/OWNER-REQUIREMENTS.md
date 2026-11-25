@@ -1621,3 +1621,29 @@ Source: owner request to move HTON's tests into Tartarus and check references.
 Move the contents of HTON's top-level `python/` directory into `lib/`.
 
 Source: owner request to move `./hton/python` into `./hton/lib`.
+
+## OR-79. Interactive server installation choices (2026-11-26)
+
+The installer presents three choices in order: installation settings
+`[A]ll/[C]ustom` with an individual question for each optional protocol in
+Custom, users `[B]asic/[A]ll` with All including the local private user roster,
+and website content for `/var/www/html` with `[D]efault/[N]one`. The default
+website comes from the GitHub repository configured in the private profile.
+
+## OR-80. Separate protocol keys on the client access page (2026-11-26)
+
+Automatically include a separate client key for each enabled protocol with an
+accepted, exportable credential on the existing shared HTML access page.
+The accepted client inventory supplies the keys when the page refreshes.
+
+Source: owner request to add separate protocol keys automatically to the
+HTML access page and recheck the integrations.
+
+## OR-81. Personal credentials from the deploy profile (2026-11-26)
+
+Take the user roster from the private Tartarus HTON deploy profile.
+Each deployed client protocol must issue a personal credential for each user
+and appear in Discovery.
+
+Source: owner request to verify protocol coverage and personal keys for
+users declared in the Tartarus deploy profile.

@@ -45,3 +45,8 @@ Target/setup missing is actionable failure. No release archive or Rust build run
 here. Canonical input: docs/CLI.md, OWNER-REQUIREMENTS OR-14/16/17,
 INTERFACES.md, specs/sdd-minimum-installation.md. New command supersedes older
 derived direct-Core/source-location comparison wording.
+
+The active minimum installer collects the OR-79 protocol, private user roster
+and website choices. `lib/minimum/install.py` coordinates the choices and native
+reconciliation. `lib/secrets_store.py` reads the private roster and repository.
+`lib/minimum/website.py` stages the validated static site.

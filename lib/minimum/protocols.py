@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+from ipaddress import ip_address
 import json
 from pathlib import Path
 import re
@@ -313,7 +314,9 @@ def _outline_path(work, name):
 
 
 def _outline_users(work, native_server):
-    existing = work.read("secrets/outline-users.json")
+    relative = "secrets/outline-users.json"
+    users = []
+    existing = work.read(relative)
     if existing is not None:
         try:
             users = json.loads(existing)
@@ -328,22 +331,14 @@ def _outline_users(work, native_server):
                     for user in users)
                 or len({user["name"] for user in users}) != len(users)):
             raise InstallError("Saved Outline users file is invalid")
-        return users
-    names = []
-    if isinstance(native_server, dict):
-        for client in (native_server.get("inbounds") or [{}])[0].get("settings", {}).get("clients", []):
-            suffix = str(client.get("id", ""))[-4:]
-            if suffix:
-                names.append("amnezia-" + suffix)
-    seen, unique = set(), []
-    for name in names or ["user-01"]:
-        candidate, index = name, 2
-        while candidate in seen:
-            candidate, index = name + "-" + str(index), index + 1
-        seen.add(candidate)
-        unique.append(candidate)
-    users = [{"name": name, "secret": secrets.token_urlsafe(32)} for name in unique]
-    work.write("secrets/outline-users.json", (json.dumps(users, indent=2) + "\n").encode())
+    seen = {user["name"] for user in users}
+    names = _native_client_names(native_server) if native_server is not None or not users else ()
+    additions = [name for name in names if name not in seen]
+    if len(users) + len(additions) > 256:
+        raise InstallError("Outline supports at most 256 configured users")
+    if additions:
+        users.extend({"name": name, "secret": secrets.token_urlsafe(32)} for name in additions)
+        work.save(relative, users)
     return users
 
 
@@ -366,7 +361,7 @@ def _outline_metrics_port(state, values):
 def outline_config(secret, web_port, tcp_path, udp_path, users=None):
     entries = users or [{"name": "guest", "secret": secret}]
     keys = "".join(
-        "      - id: " + user["name"] + "\n"
+        "      - id: " + json.dumps(user["name"], ensure_ascii=False) + "\n"
         + "        cipher: " + OUTLINE_CIPHER + "\n"
         + "        secret: \"" + user["secret"] + "\"\n"
         for user in entries)
@@ -466,6 +461,28 @@ def _hysteria_password(work):
         return isinstance(value, str) and 32 <= len(value) <= 128 and all(
             character in "0123456789abcdef" for character in value)
     return _secret(work, "hysteria-password", lambda: secrets.token_hex(32), valid)
+
+
+def _hysteria_users(work, names, enable_personal):
+    relative = "secrets/hysteria-users.json"
+    saved = work.json(relative)
+    if saved is None and not enable_personal:
+        return {}
+    if saved is None:
+        saved = {}
+    if (not isinstance(saved, dict) or any(not isinstance(key, str)
+            or not re.fullmatch(r"u-[0-9a-f]{32}", key) or not isinstance(value, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", value) for key, value in saved.items())):
+        raise InstallError("Saved Hysteria user credentials are invalid")
+    users = {}
+    for name in names:
+        username = "u-" + digest(name.encode())[:32]
+        password = saved.get(username) or secrets.token_hex(32)
+        users[name] = username + ":" + password
+    current = {**saved, **dict(auth.split(":", 1) for auth in users.values())}
+    if current != saved:
+        work.save(relative, current)
+    return users
 
 
 # ---------------------------------------------------------------------------
@@ -589,7 +606,7 @@ def _awg_peer_name(value):
     return value
 
 
-def _awg_names(native_server):
+def _native_client_names(native_server):
     """Reuse the native client identities so one user keeps every protocol."""
     names = []
     if isinstance(native_server, dict):
@@ -610,7 +627,11 @@ def _awg_names(native_server):
                 names.append(_awg_peer_name(name))
             except InstallError:
                 continue
-    unique = list(dict.fromkeys(names)) or ["guest"]
+    return list(dict.fromkeys(names)) or ["guest"]
+
+
+def _awg_names(native_server):
+    unique = _native_client_names(native_server)
     if len(unique) > 253:
         raise InstallError("AmneziaWG2 supports at most 253 peers")
     return unique
@@ -713,8 +734,18 @@ def awg_server_config(material):
 
 
 def awg_client_config(material, peer, domain, port):
-    if not docker.valid_domain(domain):
+    try:
+        address = ip_address(domain) if isinstance(domain, str) else None
+    except ValueError:
+        address = None
+    if address is None:
+        if not isinstance(domain, str) or not docker.valid_domain(domain):
+            raise InstallError("AmneziaWG2 endpoint host is invalid")
+        host = domain
+    elif address.is_unspecified or address.is_multicast or getattr(address, "scope_id", None):
         raise InstallError("AmneziaWG2 endpoint host is invalid")
+    else:
+        host = f"[{address}]" if address.version == 6 else str(address)
     _positive_port(port, "AmneziaWG2 UDP port")
     lines = ["[Interface]",
         "PrivateKey = " + peer["privateKey"],
@@ -726,7 +757,7 @@ def awg_client_config(material, peer, domain, port):
         "PublicKey = " + material["serverPublicKey"],
         "PresharedKey = " + peer["presharedKey"],
         "AllowedIPs = 0.0.0.0/0",
-        "Endpoint = " + domain + ":" + str(port),
+        "Endpoint = " + host + ":" + str(port),
         "PersistentKeepalive = 25"]
     return ("\n".join(lines) + "\n").encode()
 
@@ -797,10 +828,16 @@ def mtg_config(secret, port, fronting_port=None, bind_address="127.0.0.1"):
     return content.encode()
 
 
-def hysteria_config(domain, port, password):
+def hysteria_config(domain, port, password, users=None):
+    if users:
+        auth = "  type: userpass\n  userpass:\n" + "".join(
+            f"    {username}: {json.dumps(secret)}\n"
+            for username, secret in (value.split(":", 1) for value in users.values()))
+    else:
+        auth = "  type: password\n  password: " + json.dumps(password) + "\n"
     return ("listen: :" + str(port) + "\n"
             + "tls:\n  cert: /certs/fullchain.pem\n  key: /certs/key.pem\n"
-            + "auth:\n  type: password\n  password: \"" + password + "\"\n"
+            + "auth:\n" + auth
             + "masquerade:\n  type: proxy\n  proxy:\n"
             + "    url: https://" + domain + "/\n    rewriteHost: true\n").encode()
 
@@ -817,7 +854,7 @@ def _write_artifact(work, directory, filename, content):
 
 def plan(config, work, state, pins, domain, native_names, enabled, args, values,
          ask, confirm, native_server=None, chain_sni=None, site_port=None,
-         migrate_native=False, bridge_gateway=None, mtg_port=None):
+         migrate_native=False, bridge_gateway=None, mtg_port=None, profile_users=()):
     """Return a validated, secret-bearing plan; no native service is changed."""
     if chain_sni is not None:
         if not docker.valid_domain(chain_sni):
@@ -893,15 +930,19 @@ def plan(config, work, state, pins, domain, native_names, enabled, args, values,
             raise InstallError("Saved Hysteria hostname differs from the site domain; explicit review is required")
         settings.update({"listen": {"transport": "udp", "port": port, "scope": "public",
             "addressFamilies": ["ipv4"]}, "hostname": domain})
-        password = _hysteria_password(work)
-        content = hysteria_config(domain, port, password)
+        users = _hysteria_users(work, _native_client_names(native_server), bool(profile_users))
+        password = next(iter(users.values())) if users else _hysteria_password(work)
+        content = hysteria_config(domain, port, password, users)
         directory = "protocols/hysteria-" + digest(content)[:24]
         filename = _write_artifact(work, directory, "config.yaml", content)
         result["hysteria"] = {"domain": domain, "port": port, "password": password,
-            "directory": directory, "files": [filename], "secretFile": "secrets/hysteria-password",
+            "directory": directory, "files": [filename], "users": users,
+            "secretFile": "secrets/hysteria-users.json" if users else "secrets/hysteria-password",
             "digest": digest(content + password.encode())}
         facts["hysteria"] = {"hostname": domain, "port": port,
             "passwordDigest": digest(password.encode())}
+        if users:
+            facts["hysteria"]["userDigests"] = {name: digest(auth.encode()) for name, auth in users.items()}
 
     if "outline-wss" in enabled:
         settings = documents["outline-wss"]["settings"]
