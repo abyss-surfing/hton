@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+from ipaddress import ip_address
 from urllib.parse import quote
 
 import configuration
 import protocols
+import trusttunnel
 from storage import InstallError
 
 _FORBIDDEN_MARKERS = (
@@ -37,6 +39,70 @@ def _host(request) -> str:
         return configuration.canonical_name(request.get("host"))
     except configuration.ConfigError as error:
         raise IncompatibleExport("export host is invalid") from error
+
+
+def encode_native_binding(contract, binding, backends, credential) -> bytes:
+    """Render one native client artifact from a validated public binding.
+
+    The caller supplies the selected binding from an accepted Triodos
+    snapshot and the corresponding Onomat backend allowlist. The credential owner
+    labels its material with the backend ID and identity digest. This codec
+    has no access to the routing configuration or credential store.
+    """
+    if contract != "triodos-bindings/1":
+        raise IncompatibleExport("unsupported native binding contract")
+    backend_id = binding.get("target", {}).get("backendId")
+    backend = backends.get(backend_id, {})
+    identity = backend.get("identityDigest")
+    if (
+        not backend_id
+        or backend_id != credential.get("backendId")
+        or not identity
+        or identity != credential.get("identityDigest")
+    ):
+        raise IncompatibleExport("native binding credential identity mismatch")
+
+    transport = binding.get("transport")
+    protocol = backend.get("protocolId")
+    if transport != backend.get("transport") or protocol != credential.get("protocolId"):
+        raise IncompatibleExport("native binding protocol mismatch")
+    port = binding.get("port")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise IncompatibleExport("native binding port is invalid")
+    try:
+        address = ip_address(binding.get("address"))
+    except ValueError as error:
+        raise IncompatibleExport("native binding address is invalid") from error
+    if (
+        address.is_unspecified or address.is_multicast
+        or getattr(address, "scope_id", None) is not None
+        or getattr(address, "ipv4_mapped", None) is not None
+    ):
+        raise IncompatibleExport("native binding address is invalid")
+    selector = binding.get("selector")
+
+    if transport == "tcp" and protocol == "reality":
+        from managed_amnezia import vless_link
+
+        if not selector or selector.get("kind") != "sni":
+            raise IncompatibleExport("native REALITY binding requires exact SNI")
+        name = selector.get("name")
+        if not name or name not in backend.get("sni", ()):
+            raise IncompatibleExport("native REALITY binding SNI is unauthorized")
+        host = _host({"host": name})
+        if host != name:
+            raise IncompatibleExport("native REALITY binding SNI is not canonical")
+        endpoint = f"[{address}]" if address.version == 6 else str(address)
+        link = vless_link(credential["uuid"], endpoint, credential["label"],
+            credential["publicKey"], credential["shortId"], port, sni=host)
+        return (link + "\n").encode()
+
+    if transport == "udp" and protocol == "amneziawg" and selector is None:
+        payload = protocols.awg_client_config(credential["material"],
+            credential["peer"], str(address), port)
+        return protocols.awg_client_text(payload)
+
+    raise IncompatibleExport("native binding protocol is unsupported")
 
 
 def encode(request) -> list:
@@ -98,6 +164,22 @@ def encode(request) -> list:
             if credential_id.startswith("amneziawg-") else credential_id
         artifacts.append({"name": "share/amneziawg-" + identity + ".conf",
             "content": content, "credentialId": credential_id, "protocol": protocol})
+    elif protocol == trusttunnel.ROLE:
+        port = request.get("port")
+        if type(port) is not int or not 1024 <= port <= 65535:
+            raise IncompatibleExport("TrustTunnel export port is invalid")
+        name = request.get("clientName")
+        if not isinstance(name, str) or not name:
+            raise IncompatibleExport("TrustTunnel export requires a client identity")
+        try:
+            content = trusttunnel.client_profile(host, port,
+                (request.get("username"), request.get("secret")),
+                request.get("transport"), display)
+        except InstallError as error:
+            raise IncompatibleExport(str(error)) from error
+        artifacts.append({"name": "share/" + trusttunnel.profile_name(name, request["transport"]),
+            "content": content,
+            "credentialId": credential_id, "protocol": protocol})
     elif protocol in ("amnezia", "vless"):
         payload = request.get("payload")
         if payload is None:

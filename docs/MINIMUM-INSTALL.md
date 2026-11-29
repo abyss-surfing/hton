@@ -99,7 +99,7 @@ the first installation; changing the source target does not migrate active data
 or reconfigure an existing accepted installation. Deployed recovery/renewal keeps
 using its exact protected root. Full R1 custom-directory support is not promised.
 
-## Optional MTProto, Hysteria, own Outline WSS and AmneziaWG2
+## Optional MTProto, Hysteria, own Outline WSS, AmneziaWG2 and TrustTunnel
 
 Four protocols are opt-in. A first selection with no optional-protocol keys
 enables all of them; `--with` / `--without` on `scripts/install` or
@@ -117,6 +117,25 @@ the pinned Outline binary path is built in. `--with`/`--without` remain optional
 overrides; a saved selection is authoritative. Generated secrets and paths stay under the protected
 minimum work tree. If the SNI is a subdomain, the installer requests a
 certificate SAN for it and the name must already resolve to the server.
+
+TrustTunnel is selectable in the installation menu or with
+`scripts/install --with trusttunnel`. The first unattended installation
+requires explicit selection. A selected endpoint uses TCP and UDP on the same
+dedicated port, 10443 by default. Supply `--trusttunnel-port PORT` to change it
+and confirm changes to a saved port. Allow both transports in the server
+firewall and resolve the canonical site name directly to the server. The TLS
+certificate and hostname match the canonical site. TCP/443 remains the
+existing HTON ingress.
+
+The installer checksum-verifies the upstream [TrustTunnel v1.3.1 Linux
+release](https://github.com/TrustTunnel/TrustTunnel/releases/tag/v1.3.1) for
+amd64 or arm64. The endpoint runs in a digest-pinned Debian container. The
+installer validates the candidate in an isolated network, verifies the live
+HTTP/2 TLS listener during cutover and rolls back the candidate if that fails.
+Each native VPN user receives private HTTP/2 and HTTP/3 endpoint TOML files
+in `.secrets/share` and both profiles in their private report. They use the
+same stable TrustTunnel username and password across transport modes. Clients
+must verify the endpoint certificate and select the advertised transport.
 
 A test-only reverse-tunnel route is available for the Tartarus VPN-blocking
 test: `--test-sni DOMAIN --test-tunnel-port PORT` adds one dedicated SNI and
@@ -141,16 +160,19 @@ renewal never migrates or restores.
   completion and written to `work/minimum/share/mtproto.txt` (0640
   `root:hton`, readable by the `hton` group).
 - Hysteria2 uses the pinned Hysteria server image on UDP/8443 (override with
-  `--hysteria-port`), personal credentials when installed with a deploy roster,
-  and the existing trusted site
-  certificate. It masquerades unauthenticated QUIC as the site. The authenticated
+  `--hysteria-port`) and the existing trusted site certificate. A new endpoint
+  installed with a deploy roster issues personal credentials. An existing
+  endpoint with a shared password keeps that password when users are added. It masquerades unauthenticated QUIC as the site. The authenticated
   client probe runs during cutover. The link is written to
   `work/minimum/share/hysteria.txt` (0640 `root:hton`).
 - Own Outline runs the pinned official `outline-ss-server` v1.9.2 binary on a
   loopback web listener with `websocket-stream` and `websocket-packet` paths.
   Caddy reverse-proxies those secret paths under the site TLS certificate, so
   Outline clients v1.15+ use `wss://<site-domain>/<path>` through HAProxy TCP/443.
-  `--outline-binary` supplies the pinned binary; its sha256 is verified.
+  The installer stages the official release binary at the default path when
+  Outline is enabled and the file is missing. This requires server access to
+  GitHub Releases. `--outline-binary` supplies a pre-staged binary for offline
+  installation. The SHA-256 is checked before using either binary.
   Each user gets a unique key and a separate
   `work/minimum/share/outline-<user>.yaml` (0640 `root:hton`); the user list is
   `work/minimum/secrets/outline-users.json`, generated from Amnezia client
@@ -348,3 +370,19 @@ transport security.
 
 If more than one container matches the native Xray command, pass the full ID
 through `--container`.
+
+
+### Cloudflare DNS for MTProto
+
+Managed installation with MTProto enabled can publish its dedicated hostname
+before certificate issuance. Place the Cloudflare token in the installed
+HTON root at `.secrets/cloudflare-api-token` as a root-owned file with mode
+`0600`. Use a token scoped to the existing DNS zone with Zone Read and DNS
+Edit. The token is optional and is never required for certificate renewal.
+
+The installer verifies the main site's public IPv4, creates a missing DNS-only
+A record for the selected MTProto hostname, and waits for public DNS before
+issuing the certificate. If a record at that hostname conflicts with the
+expected routing, choose another dedicated hostname. When the public entry
+IPv4 differs from the server's outbound IPv4, configure it explicitly in
+`core.edge.publication.addresses`.

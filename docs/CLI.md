@@ -39,10 +39,10 @@ existing installations. See MINIMUM-INSTALL.md and OR-16.
 | Command | Arguments / behavior |
 |---|---|
 | help | Print declared commands and implementation availability |
-| install | [--profile minimal\|home\|compat\|lab] [--site-domain DOMAIN] [--certificate-email EMAIL] [--amnezia-container NAME_OR_FULL_ID] [--dns-credentials PRIVATE_JSON] [--with mtproto,hysteria,outline,amneziawg] [--without mtproto,hysteria,outline,amneziawg] [--mtproto-camouflage DOMAIN] [--outline-binary PATH] [--chain-sni DOMAIN] [--hysteria-port PORT] [--test-sni DOMAIN --test-tunnel-port PORT] [--no-test-tunnel] [--rotate-client-page] [--fresh] [--docker-only] [--menu] [--skip-remap] [--skip-start] |
+| install | [--install-dir ABSOLUTE_DIR] [--profile minimal\|home\|compat\|lab] [--site-domain DOMAIN] [--certificate-email EMAIL] [--amnezia-container NAME_OR_FULL_ID] [--dns-credentials PRIVATE_JSON] [--with mtproto,hysteria,outline,amneziawg,trusttunnel] [--without mtproto,hysteria,outline,amneziawg,trusttunnel] [--mtproto-camouflage DOMAIN] [--outline-binary PATH] [--chain-sni DOMAIN] [--hysteria-port PORT] [--trusttunnel-port PORT] [--test-sni DOMAIN --test-tunnel-port PORT] [--no-test-tunnel] [--rotate-client-page] [--fresh] [--docker-only] [--menu] [--skip-remap] [--skip-start] |
 | setup | Same configuration/native and minimum-protocol options as install; physical CWD must equal configured target; collect missing inputs and perform setup |
 | update | Fast-forward `main` from `origin/main`, then reinstall the HTON-owned composition; foreign containers untouched; `--dry-run` reports the plan without network/Docker effects; the installer enables a daily check that updates only after a week without install/update |
-| deploy | [--source-dir DIR]; copy the minimum runtime closure into `/opt/hton`, excluding `.git`, `docs/_lang/ru/tasks/`, generated build output, full-R1 sources, build-only scripts and mutable state; delivers the Python minimum installer, shell entrypoints, operator docs and image inventory; no target build/download/service start |
+| deploy | [--source-dir DIR] [--install-dir ABSOLUTE_DIR]; copy the minimum runtime closure into the configured directory (default `/opt/hton`), excluding `.git`, `docs/_lang/ru/tasks/`, generated build output, full-R1 sources, build-only scripts and mutable state; delivers the Python minimum installer, shell entrypoints, operator docs and image inventory; no target build/download/service start |
 | usage | [--json] [--collect]; print per-user Outline WSS traffic from the loopback metrics collector; `--collect` stores a sample without printing; run with sudo |
 | modules | list [--json]; add ID; enable ID... [--save-only]; disable ID... [--save-only]; remove ID; purge ID; update ID; see lifecycle rules below |
 | up | [--json]; validate and start missing members of saved enabled composition; enable boot autostart, no pull/update |
@@ -105,7 +105,9 @@ and one client `.conf` per native user. The shared REALITY/MTProto SNI defaults 
 domain; `--chain-sni` is an optional subdomain override. MTProto camouflage
 defaults to the same SNI; `--mtproto-camouflage` is optional. Own Outline
 defaults to the pinned `outline-ss-server` v1.9.2 path; `--outline-binary` is
-optional. Hysteria defaults to UDP/8443 and accepts `--hysteria-port`. With the neutral chain, install keeps the native REALITY listener unchanged by
+optional. Hysteria defaults to UDP/8443 and accepts `--hysteria-port`.
+TrustTunnel requires selection. Set `--trusttunnel-port` to change its
+HTTP/2 TCP and HTTP/3 UDP listener from port 10443. With the neutral chain, install keeps the native REALITY listener unchanged by
 default and serves the own SNI through the copied-clients listener. Moving the
 native listener to the own SNI requires the explicit `DROP-LEGACY-SNI` phrase; an
 already migrated install offers to restore the previous native configuration. A

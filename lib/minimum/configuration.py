@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import clients
+import profile_naming
 from storage import InstallError, Store, digest, parse_document
 
 ROOT_DOCUMENT = "hton.yaml"
@@ -25,6 +26,7 @@ MODULE_IDS = (
     "outline-wss",
     "hysteria",
     "amneziawg",
+    "trusttunnel",
 )
 
 _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -236,6 +238,13 @@ class ClientPage:
     path: str = ""
     names: dict = field(default_factory=dict)
     refresh_seconds: int = 60
+    hidden_users: tuple[str, ...] = ()
+    key_label: str | None = None
+    domain_aliases: dict[str, str] = field(default_factory=dict)
+    name_template: str | None = None
+    server_name: str = "hton"
+    emails: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    hidden_users_exact: tuple[str, ...] = ()
 
     @property
     def enabled(self) -> bool:
@@ -290,6 +299,11 @@ class AmneziaWG:
     hostname: str | None
     subnet: str | None
     listen: Listen | None
+
+
+@dataclass(frozen=True)
+class TrustTunnel:
+    port: int | None
 
 
 @dataclass
@@ -505,6 +519,15 @@ def _validate_certificates(root, result) -> dict | None:
     return out
 
 
+def dns_policy(root) -> Dns | None:
+    """Parse optional private DNS policy independently of other features."""
+    result = Validation()
+    policy = _validate_dns(root, result)
+    if result.blocking:
+        raise InstallError("Invalid core.dns policy")
+    return policy
+
+
 def _validate_dns(root, result) -> Dns | None:
     core = _mapping(root.get("core"))
     raw = core.get("dns")
@@ -597,7 +620,54 @@ def _validate_client_page(root, result) -> ClientPage:
     if type(refresh) is not int or not 10 <= refresh <= 3600:
         result.add("clientPage.refreshSeconds", "core.clientAccessPage.refreshSeconds")
         refresh = 60
-    return ClientPage(path, dict(names), refresh)
+    hidden = raw.get("hiddenUsers", [])
+    if not isinstance(hidden, list) or any(not isinstance(user, str) or not user.strip() for user in hidden):
+        result.add("clientPage.hiddenUsers", "core.clientAccessPage.hiddenUsers")
+        hidden = []
+    key_label = raw.get("keyLabel")
+    if key_label is not None:
+        key_label = connection_label({"label": key_label})
+        if key_label is None:
+            result.add("clientPage.keyLabel", "core.clientAccessPage.keyLabel")
+    aliases = {}
+    raw_aliases = raw.get("domainAliases", {})
+    try:
+        if not isinstance(raw_aliases, dict):
+            raise ConfigError("expected a domain-to-alias mapping")
+        for domain, alias in raw_aliases.items():
+            canonical = canonical_name(domain)
+            if canonical in aliases or not profile_naming.valid_alias(alias):
+                raise ConfigError("invalid or duplicate domain alias")
+            aliases[canonical] = alias
+    except ConfigError:
+        result.add("clientPage.domainAliases", "core.clientAccessPage.domainAliases")
+    template = raw.get("nameTemplate")
+    if template is not None and not profile_naming.valid_template(template):
+        result.add("clientPage.nameTemplate", "core.clientAccessPage.nameTemplate")
+        template = None
+    server = _mapping(root.get("instance")).get("name")
+    exact = raw.get("hiddenUsersExact", [])
+    if not isinstance(exact, list) or any(not isinstance(user, str) or not user.strip() for user in exact):
+        result.add("clientPage.hiddenUsersExact", "core.clientAccessPage.hiddenUsersExact")
+        exact = []
+    emails = {}
+    configured_emails = raw.get("emails", {})
+    if not isinstance(configured_emails, dict):
+        result.add("clientPage.emails", "core.clientAccessPage.emails")
+        configured_emails = {}
+    for user, addresses in configured_emails.items():
+        addresses = [addresses] if isinstance(addresses, str) else addresses
+        if (not isinstance(user, str) or not user.strip() or not isinstance(addresses, list)
+                or not 1 <= len(addresses) <= 8 or any(
+                    not isinstance(address, str) or len(address) > 254
+                    or not re.fullmatch(r"[A-Za-z0-9_+.-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", address)
+                    for address in addresses)):
+            result.add("clientPage.emails.invalid", "core.clientAccessPage.emails")
+            continue
+        emails[user] = tuple(dict.fromkeys(addresses))
+    return ClientPage(path, dict(names), refresh, tuple(hidden), key_label, aliases,
+        template, server if isinstance(server, str) and server.strip() else "hton",
+        emails, tuple(exact))
 
 
 def client_page(root) -> ClientPage:
@@ -660,6 +730,10 @@ def _validate_modules(documents, result) -> dict:
         value = _validate_amneziawg(documents["amneziawg"], result)
         if value is not None:
             modules["amneziawg"] = value
+    if "trusttunnel" in documents:
+        value = _validate_trusttunnel(documents["trusttunnel"], result)
+        if value is not None:
+            modules["trusttunnel"] = value
     return modules
 
 
@@ -910,6 +984,20 @@ def _validate_amneziawg(document_value, result) -> AmneziaWG | None:
             result.add("module.listen.invalid", f"modules/{module}.yaml:settings.listen",
                 module=module, hint=str(error))
     return AmneziaWG(hostname, subnet, listen)
+
+
+def _validate_trusttunnel(document_value, result) -> TrustTunnel | None:
+    module = "trusttunnel"
+    settings = _module_settings(document_value, module, result)
+    if settings is None:
+        return None
+    port = settings.get("port")
+    if set(settings) - {"port"} or ("port" in settings
+            and (type(port) is not int or not 1024 <= port <= 65535)):
+        result.add("module.listen.invalid", f"modules/{module}.yaml:settings",
+            module=module, hint="configure an unprivileged TCP/UDP port")
+        return None
+    return TrustTunnel(port)
 
 
 # ---------------------------------------------------------------------------

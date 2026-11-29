@@ -25,6 +25,11 @@
       "inspectedAmd64ConfigDigest": "sha256:2d104f19d44d8a55365fe680ea0b2bda06ace45d7d20a24c28dd1d87e28282af",
       "inspectedAmd64Path": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     },
+    "trusttunnel": {
+      "reference": "docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+      "source": "https://github.com/docker-library/repo-info/blob/master/repos/debian/remote/bookworm-20261123-slim.md",
+      "notes": "Debian Bookworm runtime for the separately checksum-verified TrustTunnel endpoint."
+    },
     "alpine": {
       "reference": "docker.io/library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6",
       "sourceTag": "latest",

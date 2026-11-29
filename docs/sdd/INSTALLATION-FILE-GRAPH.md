@@ -18,6 +18,7 @@ No implementation agent is launched by writing this graph.
 | `core.minimum.host-access` | `lib/minimum/host_access.py` | M1-B | [mirror](map/core/minimum/host_access.py.md) |
 | `core.minimum.access-links` | `lib/minimum/access_links.py` | M1-B | [mirror](map/core/minimum/access_links.py.md) |
 | `core.minimum.dns` | `services/onomat/runtime/dns/python/dns.py` (optional Onomat-owned source) | M1-C | [mirror](map/services/onomat/runtime/dns/python/dns.py.md) |
+| `core.minimum.profile-naming` | `lib/minimum/profile_naming.py` | M1-D | [mirror](map/core/minimum/profile_naming.py.md) |
 | `core.minimum.client-page` | `lib/minimum/client_page.py` | M1-D | [mirror](map/core/minimum/client_page.py.md) |
 | `core.minimum.install` | `lib/minimum/install.py` | M1-E | [mirror](map/core/minimum/install.py.md) |
 | `core.minimum.updates` | `lib/minimum/updates.py` | M1-E | [mirror](map/core/minimum/updates.py.md) |

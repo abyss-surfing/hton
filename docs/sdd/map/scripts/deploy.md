@@ -6,9 +6,13 @@ Literal minimum runtime closure delivery and pruning. Canonical authorities: `do
 `docs/sdd/INSTALLATION-FILE-GRAPH.md`, owning area SDD and `docs/INTERFACES.md`.
 This contract does not assert implemented methods or authorize execution.
 
+When the Onomat DNS renderer is available, the optional closure includes its
+template and the digest-locked public root anchor metadata. The installer
+generates the native trust-anchor file from that metadata.
+
 ## Methods and typed results
 
-- `run(source-dir, trusted installation root, common flags) -> DeployReceipt/exit`.
+- `run(source-dir, optional explicit installation directory, common flags) -> DeployReceipt/exit`.
 
 ## Calls
 
@@ -106,3 +110,6 @@ Snapshot/helper availability stays in JSON metadata, not default operator output
 Current M1 delta: preserve host-access/ as a declared mutable top-level tree for
 receipt-owned SSH homes; never copy it from source or prune it as stale product
 code. This does not authorize changing config/work permissions to allow traversal.
+
+An explicit installation directory is validated by the shared bootstrap parser.
+Delivery writes it to the installed bootstrap file and preserves the source file.

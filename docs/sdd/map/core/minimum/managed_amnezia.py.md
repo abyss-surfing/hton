@@ -18,6 +18,10 @@ This contract does not assert implemented methods or authorize execution.
 
 - `connection_fragment(label) -> str` — app connection name for the native protocol (OR-60).
 
+- `vless_link(uuid, host, label, public_key, short_id, port=443, sni=None) -> str`
+  renders a native REALITY link. The SNI defaults to the connection host for
+  existing exports. An exact public socket can supply its assigned SNI separately.
+
 ## Calls
 
 - `prepare` -> `core.minimum.docker.command`.
@@ -37,6 +41,8 @@ This contract does not assert implemented methods or authorize execution.
 - `core.minimum.install.main` -> `reconcile`.
 
 - `core.minimum.install.main` -> `client_inventory`.
+
+- `core.minimum.access-links.encode_native_binding` -> `vless_link`.
 
 ## State, effects and errors
 

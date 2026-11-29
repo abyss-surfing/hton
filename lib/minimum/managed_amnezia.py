@@ -319,10 +319,10 @@ def _public_key(private_b64: str) -> str:
 
 
 def vless_link(uuid_value: str, host: str, label: str, public_key: str,
-               short_id: str, port: int = 443) -> str:
+               short_id: str, port: int = 443, *, sni: str | None = None) -> str:
     """Standard REALITY VLESS client link built only from public client fields."""
     from urllib.parse import quote
-    query = ("encryption=none&flow=xtls-rprx-vision&security=reality&sni=" + quote(host)
+    query = ("encryption=none&flow=xtls-rprx-vision&security=reality&sni=" + quote(sni or host)
         + "&fp=chrome&pbk=" + quote(public_key) + "&sid=" + quote(short_id) + "&type=tcp")
     return ("vless://" + uuid_value + "@" + host + ":" + str(port) + "?"
         + query + "#" + quote(label))

@@ -19,7 +19,7 @@ import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "lib/minimum"))
-from storage import InstallError, Store, digest  # noqa: E402
+from storage import InstallError, Store, digest, document  # noqa: E402
 
 REPOSITORY = ".secrets"
 PROFILE_FILE = "profile.yml"
@@ -54,7 +54,7 @@ SECTIONS = (
     ("root", "Root config: instance, site domains/SNI, edge port, certificate, DNS, client page."),
     ("modules", "Module settings: enablement, names/SNI, ports and mode."),
     ("secrets", "Secret values (DNS/ACME, managed admin key, Hysteria password, Outline paths)."),
-    ("site", "Optional static GitHub repository and web-root settings."),
+    ("site", "Optional static Git repository and web-root settings."),
     ("users", "Optional list of local user names for installation."),
 )
 
@@ -115,11 +115,13 @@ def _private_write(path: Path, data: bytes) -> None:
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         os.write(fd, data)
+        if info is not None and os.geteuid() == 0:
+            os.fchown(fd, info.st_uid, info.st_gid)
+        os.fchmod(fd, 0o600)
         os.fsync(fd)
     finally:
         os.close(fd)
     os.replace(temporary, path)
-    os.chmod(path, 0o600)
 
 
 def user_names(root):
@@ -200,6 +202,10 @@ def images_lock(root) -> dict | None:
     return None
 
 
+def _secret_required(dotted, challenge):
+    return challenge != "http-01" or not dotted.startswith("secrets.dns.")
+
+
 def status(root) -> dict:
     root = Path(root)
     path = profile_path(root)
@@ -231,11 +237,10 @@ def status(root) -> dict:
                 "description": "Whether the module is installed/enabled.",
                 "present": isinstance(enabled, bool), "enabled": enabled})
     challenge = _get(data or {}, "root.core.certificates.challenge")
-    dns_optional = challenge == "http-01"
     for dotted, description, default, relative in SECRET_FIELDS:
         value = _get(data or {}, dotted)
         placeholder = not isinstance(value, str) or value.startswith(PLACEHOLDER)
-        required = not (dns_optional and dotted.startswith("secrets.dns."))
+        required = _secret_required(dotted, challenge)
         entries.append({"path": dotted, "description": description,
             "present": value is not None, "placeholder": placeholder,
             "target": relative, "required": required})
@@ -359,8 +364,22 @@ def import_secrets(root) -> dict:
     modules = data.get("modules")
     if not isinstance(root_document, dict) or not isinstance(modules, dict):
         raise InstallError("Profile requires root and modules mappings")
+    challenge = _get(root_document, "core.certificates.challenge")
+    values = {}
+    for dotted, _description, _default, relative in SECRET_FIELDS:
+        value = _get(data, dotted)
+        if value is None and not _secret_required(dotted, challenge):
+            continue
+        if not isinstance(value, str) or not value:
+            raise InstallError("Profile secret is missing: " + dotted)
+        values[relative] = value
     store = Store(root / "config", create=True)
     try:
+        page_path_key = "core.clientAccessPage.path"
+        saved_path = _get(document(store, "hton.yaml"), page_path_key)
+        if isinstance(saved_path, str) and _get(root_document, page_path_key) != "":
+            # A delivered profile may predate the server's generated or rotated URL.
+            _set(root_document, page_path_key, saved_path)
         imported = []
         features = {}
         for module_id, entry in modules.items():
@@ -399,20 +418,18 @@ def import_secrets(root) -> dict:
                 (json.dumps(lock, sort_keys=True, indent=2) + "\n").encode())
             imported.append("locks/images.lock.json")
         placeholders = []
-        values = {}
-        for dotted, _description, _default, relative in SECRET_FIELDS:
-            value = _get(data, dotted)
-            if not isinstance(value, str) or not value:
-                raise InstallError("Profile secret is missing: " + dotted)
+        for relative, value in values.items():
             if value.startswith(PLACEHOLDER):
                 placeholders.append(relative)
             store.write(relative, value.encode() + b"\n")
             imported.append(relative)
-            values[relative] = value
-        store.save("secrets/minimum-internetbs.json", {
-            "apiKey": values["secrets/dns/internetbs-api-key"],
-            "apiPassword": values["secrets/dns/internetbs-api-password"],
-        })
+        api_key = values.get("secrets/dns/internetbs-api-key")
+        api_password = values.get("secrets/dns/internetbs-api-password")
+        if api_key is not None and api_password is not None:
+            store.save("secrets/minimum-internetbs.json", {
+                "apiKey": api_key,
+                "apiPassword": api_password,
+            })
         site = data.get("site") if isinstance(data.get("site"), dict) else {}
         index = site.get("indexHtml")
         if isinstance(index, str) and index:

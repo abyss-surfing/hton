@@ -12,6 +12,9 @@ This contract does not assert implemented methods or authorize execution.
 
 - `validate(snapshot, reservations, native evidence) -> NormalizedInstallConfig or CheckReport`.
 
+- `dns_policy(root) -> Dns | None` parses the optional `core.dns` policy and
+  raises a bounded `InstallError` on invalid input.
+
 - `connection_label(instance mapping) -> bounded printable label or None` — the app
   connection name (normally the country), distinct from the native credential id.
 

@@ -9,10 +9,18 @@ This contract does not assert implemented methods or authorize execution.
 ## Methods and typed results
 
 - `encode(accepted profile, host receipt, scoped key handle, DNS evidence) -> typed client/admin protected artifacts`.
+- `encode_native_binding(contract, binding, backends, credential) -> bytes` renders
+  one directly bound native client artifact. The caller provides a binding from
+  an accepted Triodos snapshot, the corresponding Onomat backend allowlist, and credentials
+  labeled by their owner with the same backend ID and identity digest.
+  It emits the exact public socket and, for REALITY, the approved SNI. The
+  codec rejects unknown versions, mismatched identities, and unsupported
+  bindings. It does not read Triodos internals or publish an artifact.
 
 ## Calls
 
-No callable dependency in the selected overlay; injected observations/typed data only.
+Native binding rendering uses the existing REALITY and AmneziaWG client
+encoders. The binding, backend metadata and credential are injected inputs.
 
 ## Called by
 

@@ -55,11 +55,9 @@ on the human path (OR-64/D171); credential links are not printed.
 
 - `main` -> `core.minimum.host-access.purge`.
 
-- `main` -> `core.minimum.dns.plan`.
-
-- `main` -> `core.minimum.dns.render`.
-
-- `main` -> `core.minimum.dns.prepare`.
+- `main` and `run_managed` -> `configuration.dns_policy` and the optional
+  service lifecycle in `protocols`. A configured policy selects the locked
+  Unbound image and joins the same cutover, verification and rollback journal.
 
 - `main` -> `core.minimum.certificates.ensure`.
 
@@ -169,9 +167,11 @@ _prune_logs removes archived `minimum.log.*` files whose first entry (or mtime)
 is older than seven days. Pruning skips symlinks and never blocks the VPN.
 
 load_site_inputs merges only absent site/email from source bootstrap, prompts for
-remaining missing inputs and preserves saved installed values. save_site_inputs
-persists validated root/domain/email before native consent. Installed target drift
-blocks; units and recovery bind the selected protected deployment root.
+remaining missing inputs and preserves saved installed values. The first
+`core.edge.domains` entry is the canonical site; later entries are validated
+exact additional HTTPS-only site names. save_site_inputs persists the validated
+root/domain list/email before native consent. Installed target drift blocks;
+units and recovery bind the selected protected deployment root.
 
 consent shows the exact resource and change in a readable multi-line summary,
 then asks Continue [y/N]. Explicit y/yes returns the internally bound scope digest;
@@ -201,3 +201,6 @@ digest, restarts a committed replacement and restores the previous file if it
 does not stay running. `originalNativeDigest` and `replacementNativeDigest` keep
 the parked original and replacement verifiable independently. Unattended renew
 never migrates.
+
+The selected document-root policy supplies the expected HTTPS status to ingress
+rendering and verification. An empty site serves the HTTPS 403 page.

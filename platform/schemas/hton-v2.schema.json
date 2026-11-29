@@ -281,6 +281,30 @@
                 "type": "string"
               }
             },
+            "hiddenUsers": {
+              "type": "array",
+              "items": {"type": "string", "minLength": 1}
+            },
+            "hiddenUsersExact": {
+              "type": "array",
+              "items": {"type": "string", "minLength": 1}
+            },
+            "emails": {
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [
+                  {"type": "string", "format": "email", "maxLength": 254},
+                  {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+                    "type": "string", "format": "email", "maxLength": 254
+                  }}
+                ]
+              }
+            },
+            "keyLabel": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
             "refreshSeconds": {
               "type": "integer",
               "minimum": 10,
@@ -467,6 +491,18 @@
           "additionalProperties": false
         },
         "outline-wss": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled"
+          ],
+          "additionalProperties": false
+        },
+        "trusttunnel": {
           "type": "object",
           "properties": {
             "enabled": {

@@ -6,6 +6,11 @@ Optional protocol-native settings/rendering/lifecycle. Canonical authorities: `d
 `docs/sdd/INSTALLATION-FILE-GRAPH.md`, owning area SDD and `docs/INTERFACES.md`.
 This contract does not assert implemented methods or authorize execution.
 
+The optional private Unbound role uses the same service lifecycle as the
+other container roles. It is selected by `core.dns` and has no VPN protocol
+menu entry. HTON delegates the DNS artifacts and listener probe to
+`private_dns`.
+
 ## Methods and typed results
 
 - `plan(normalized per-module settings, pins, saved receipts) -> ProtocolPlan`.
@@ -21,6 +26,15 @@ public UDP port is used for the Docker publication and guest endpoint. A guest
 endpoint uses a hostname or an explicit IP literal, with brackets around IPv6.
 The native receipt binds the immutable server artifact; the peer key store remains
 separate so peer changes can be prepared alongside an accepted generation.
+
+TrustTunnel renders protected `vpn.toml`, `hosts.toml` and
+`credentials.toml` as an immutable generation. The managed endpoint uses the
+accepted site certificate and a dedicated IPv4 TCP/UDP port. Its standalone
+profile names select HTTP/2 or HTTP/3 while sharing the native user's
+version-independent credential. The release archive checksum identifies the
+upstream executable before installation. Candidate validation and exact
+container ownership use the same transaction and recovery path as the other
+local protocols.
 
 ## Calls
 
@@ -63,6 +77,11 @@ protected minimum work state and exact admitted Docker IDs.
 generates or reuses protected MTProto/Hysteria/Outline credentials, renders
 immutable artifacts and verifies the pinned Outline binary digest. Settings
 changes require an explicit local confirmation and never reroll silently.
+Outline receipts cover the immutable native configuration. Before planning,
+legacy shared user registry claims are redirected to protected immutable
+snapshots with the original digest. Recovery after registry drift requires
+both the native configuration digest and the reconstructed registry digest
+to match their claims.
 
 `validate` starts the real pinned mtg, Hysteria and Outline binaries in
 read-only isolation; their configuration must load and remain running. `prepare` creates
@@ -81,7 +100,12 @@ native `dest` at the Docker bridge gateway (mtg for the neutral chain, otherwise
 the site backend) and binds mtg to that gateway.
 
 MTProto routing is exact camouflage SNI to a loopback mtg listener before the
-own-domain default; in the migrated neutral chain mtg is reached only through the
+own-domain default. Managed mode selects a random single-word subdomain on first
+install or when the stored name is outside the HTON domain or collides with
+an existing route. The accepted hostname is reused and covered by the HTON
+certificate. Local Caddy handles HTTPS fallback. Changing a stored name
+requires confirmation and new client links. In the migrated neutral chain
+mtg is reached only through the
 native REALITY fallback. Hysteria uses the existing site certificate and explicit UDP
 port with password auth and site masquerade. Own Outline runs Shadowsocks over
 WebSockets on a loopback listener; Caddy reverse-proxies the secret paths under
@@ -98,3 +122,12 @@ unassigned wildcard 308 to the apex; no extra Caddy or nested MTProto fallback.
 Current code gaps (including plaintext recursive DNS and absent cross-protocol
 client DNS evidence) are planned corrections, not implemented protection. Update
 typed schemas and consumers together; no product/parser readiness is implied.
+
+## Outline release artifact
+
+`_outline_binary(args, saved)` resolves the verified executable and digest.
+A missing managed executable is staged from the pinned official release.
+When the default path is already a directory, use a versioned sibling and
+leave that directory untouched. A disappeared saved path resumes managed
+resolution. Explicit paths are checked locally unless they select a managed
+destination for staging.

@@ -28,6 +28,13 @@ site/email/native-selector/protected-DNS-input arguments; no Rust build runs on
 the target. Other full-R1 mutations refuse a minimum-owned installation. Saved
 module port state and source/data permissions remain canonical and persistent.
 
+Native binding fixtures pass the accepted public binding and separately trusted
+backend identity and credentials to the [HTON guest export codec](sdd/map/core/minimum/access_links.py.md).
+The output is the native client artifact for that exact socket. REALITY keeps
+the assigned SNI independently of the socket address. Fixture composition uses
+the source-controlled Triodos contract without introducing a runtime project
+dependency.
+
 Use modules with narrow interfaces and substantial owned behavior. Prefer immutable
 records and functions for transformations; use stateful objects only for owned
 resources (locks, journals, runtime lease, bounded log sink). Do not invent a class
@@ -1115,13 +1122,34 @@ inventory. A private state file keeps stable per-credential random tokens. Caddy
 serves only exact subscription file paths from the read-only client page mount.
 
 
+The client page groups active credentials by resolved display label. Each
+user row expands to reveal per-protocol rows with separate key, file, QR and
+subscription columns. SS and VLESS URL buttons copy the accepted URL.
 Each supported active credential on the client page exposes its accepted
 payload as a separate embedded download with a protocol-specific extension and
-a locally generated collapsible PNG QR of the same payload. The renderer uses
+a locally generated collapsible PNG QR of the same payload. VLESS links use
+the same rendered profile name for the download stem, URL fragment, QR and
+subscription body. The pure `profile_naming` module
+owns template validation, variables and safe stem rendering. The renderer uses
 the vendored `qrcodegen` module in byte mode and never calls a QR service.
 
 The minimum installer’s operator menu (OR-79) resolves optional protocol IDs,
 a private additive user roster and a website policy before applying the
 selected composition. The optional private profile inputs are `users`
-(a list of client names) and `site.githubRepository` (a public static GitHub
-repository). These fields remain in `.secrets/profile.yml`.
+(a list of client names) and `site.githubRepository` (an HTTPS or SSH Git
+repository for a static site). These fields remain in `.secrets/profile.yml`. In an empty
+document root, the `D` menu action and unattended `--yes` install use the
+saved repository when present. The `G` and `N` actions select the generated
+welcome page and HTTPS 403 page respectively. The installer verifies the HTTP
+status and body over trusted TLS for the selected website policy.
+
+### Optional Hetaira website registration
+
+On SSH access denial for GitHub as `git` on port 22, HTON can ask the
+operator-provisioned private Unix socket `/run/hetaira/website.sock` to
+register the existing repository public key. Interactive setup may generate
+the key first. Send one ASCII line with tab-separated `read-only`, exact
+`owner/repo` and comment-free Ed25519 public key. Only `ok` followed by
+a newline authorizes a single HEAD retry. Hetaira independently pins the
+repository and owns GitHub access. An absent or refusing socket leaves
+interactive manual registration available. Unattended setup fails closed.

@@ -87,7 +87,8 @@ def webroot(configured=None) -> bytes:
 
 def configs(domain, names, vpn_port, site_port, body, root=None, mtproto=None, outline=None,
             selfsteal=None, chain_sni=None, native_selfsteal=False, site_bind=None, client_page=None,
-            reality_names=(), test_tunnel=None, www_redirect=True, whoami_code=None):
+            reality_names=(), test_tunnel=None, www_redirect=True, whoami_code=None,
+            extra_site_domains=(), *, site_status=200):
     if native_selfsteal:
         if selfsteal:
             raise InstallError("Native self-steal and a separate REALITY container are mutually exclusive")
@@ -102,7 +103,7 @@ def configs(domain, names, vpn_port, site_port, body, root=None, mtproto=None, o
     if camouflage and camouflage in [domain] + list(names):
         raise InstallError("MTProto camouflage must differ from the site and REALITY SNI")
     aliases = ["www." + domain] if www_redirect else []
-    test_route = test_backend = ""
+    test_route = test_backend = echo_socket = echo_guard = ""
     test_name = None
     if test_tunnel is not None:
         if not isinstance(test_tunnel, dict):
@@ -118,7 +119,32 @@ def configs(domain, names, vpn_port, site_port, body, root=None, mtproto=None, o
             raise InstallError("Test tunnel SNI must be separate from every production SNI")
         test_route = f"    use_backend test_tunnel if {{ req.ssl_sni -i {test_name} }}\n"
         test_backend = f"backend test_tunnel\n    server tunnel 127.0.0.1:{test_port} check\n"
-    allowed = " ".join(dict.fromkeys([domain, *aliases, *names] + ([camouflage] if camouflage else [])
+        if test_tunnel.get("echoManaged"):
+            if test_port in (vpn_port, site_port, (selfsteal or {}).get("port"),
+                    (mtproto or {}).get("port"), (outline or {}).get("webPort"),
+                    (outline or {}).get("metricsPort")):
+                raise InstallError("Echo port conflicts with an ingress backend")
+            if test_name in reality_names:
+                raise InstallError("Echo SNI conflicts with REALITY")
+            echo_socket = "    stats socket /tmp/echo.sock mode 600 level admin\n"
+            echo_guard = (
+                f"    acl echo_name req.ssl_sni -i {test_name}\n"
+                "    acl echo_active str(active),map(virt@echo.map) -m found\n"
+                "    tcp-request content reject if hello echo_name !echo_active\n"
+            )
+            # A dormant reservation must never probe an unrelated listener.
+            test_backend = f"backend test_tunnel\n    server tunnel 127.0.0.1:{test_port}\n"
+    extra_domains = list(dict.fromkeys(extra_site_domains))
+    if any(not isinstance(name, str) or not name or "*" in name for name in extra_domains):
+        raise InstallError("Additional site domains must be explicit names")
+    if domain in extra_domains or "www." + domain in extra_domains:
+        raise InstallError("Additional site domains must differ from the site and www names")
+    reserved = {*names, *reality_names,
+        *([camouflage] if camouflage else []), *([chain_sni] if chain_sni else []),
+        *([test_name] if test_name else [])}
+    if reserved.intersection(extra_domains):
+        raise InstallError("Additional site domains must be separate from every production SNI")
+    allowed = " ".join(dict.fromkeys([domain, *aliases, *extra_domains, *names] + ([camouflage] if camouflage else [])
         + ([chain_sni] if chain_sni else []) + ([test_name] if test_name else [])))
     selfsteal_route = (f"    use_backend selfsteal if {{ req.ssl_sni -i {chain_sni} }}\n"
         if selfsteal and chain_sni else "")
@@ -133,7 +159,7 @@ def configs(domain, names, vpn_port, site_port, body, root=None, mtproto=None, o
     haproxy = f"""global
     maxconn 512
     nbthread 1
-defaults
+{echo_socket}defaults
     mode tcp
     timeout connect 5s
     timeout client 5m
@@ -144,7 +170,7 @@ frontend public_tls
     tcp-request inspect-delay 5s
     acl hello req.ssl_hello_type 1
     acl allowed req.ssl_sni -i {allowed}
-    tcp-request content reject if hello !allowed
+{echo_guard}    tcp-request content reject if hello !allowed
     tcp-request content accept if hello allowed
     tcp-request content reject if WAIT_END
 {selfsteal_route}{mtproto_route}{test_route}    use_backend amnezia if {{ req.ssl_sni -i {' '.join(names)} }}
@@ -155,10 +181,14 @@ backend amnezia
     server native 127.0.0.1:{vpn_port} check
 {native_backup}{selfsteal_backend}{mtproto_backend}{test_backend}""".encode()
     if root is None:
-        handle = [{"handler": "static_response", "headers": {"Content-Type": ["text/html; charset=utf-8"]}, "body": body.decode("utf-8"), "status_code": 200}]
+        handle = [{"handler": "static_response", "headers": {"Content-Type": ["text/html; charset=utf-8"]}, "body": body.decode("utf-8"), "status_code": site_status}]
     else:
         handle = [{"handler": "file_server", "root": "/site", "index_names": list(INDEX_NAMES), "hide": [".git", ".git/*"]}]
-    hosts = list(dict.fromkeys([domain] + ([chain_sni] if chain_sni else [])))
+    hosts = [domain, *extra_domains]
+    if chain_sni and chain_sni != domain:
+        hosts.append(chain_sni)
+    elif camouflage and (mtproto.get("fronting") or camouflage.endswith("." + domain)):
+        hosts.append(camouflage)
     outline_host = chain_sni or domain
     routes = []
     if whoami_code is not None:
@@ -352,12 +382,13 @@ def cleanup_temporary_jobs(work, state, save):
         save()
 
 
-def prepare(work, state, pins, certificate, domain, names, port, site_port, body, save, mtproto=None, outline=None, selfsteal=None, chain_sni=None, native_selfsteal=False, site_bind=None, client_page=None, reality_names=(), site_document_root=None, test_tunnel=None, www_redirect=True, whoami_code=None):
+def prepare(work, state, pins, certificate, domain, names, port, site_port, body, save, mtproto=None, outline=None, selfsteal=None, chain_sni=None, native_selfsteal=False, site_bind=None, client_page=None, reality_names=(), site_document_root=None, test_tunnel=None, www_redirect=True, whoami_code=None, extra_site_domains=(), *, site_status=200):
     root = site_root(site_document_root) if site_document_root is not None else None
     ha, site = configs(domain, names, port, site_port, body, root, mtproto=mtproto, outline=outline,
         selfsteal=selfsteal, chain_sni=chain_sni, native_selfsteal=native_selfsteal, site_bind=site_bind,
         client_page=client_page, reality_names=reality_names, test_tunnel=test_tunnel,
-        www_redirect=www_redirect, whoami_code=whoami_code)
+        www_redirect=www_redirect, whoami_code=whoami_code, extra_site_domains=extra_site_domains,
+        site_status=site_status)
     token = digest(ha + site + (certificate / "fullchain.pem").read_bytes())[:24]
     directory = "artifacts/" + token
     for filename, content in (("haproxy.cfg", ha), ("caddy.json", site)):
@@ -433,7 +464,7 @@ def prepare(work, state, pins, certificate, domain, names, port, site_port, body
     return containers
 
 
-def website(domain, port, expected):
+def website(domain, port, expected, *, site_status=200):
     context = ssl.create_default_context()
     with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
         with context.wrap_socket(stream, server_hostname=domain) as secure:
@@ -447,8 +478,8 @@ def website(domain, port, expected):
                 chunks.append(block)
     response = b"".join(chunks)
     headers, _, body = response.partition(b"\r\n\r\n")
-    if headers.split(b"\r\n")[0].split()[1:2] != [b"200"]:
-        raise InstallError("Website did not return HTTP 200")
+    if headers.split(b"\r\n")[0].split()[1:2] != [str(site_status).encode("ascii")]:
+        raise InstallError(f"Website did not return HTTP {site_status}")
     if b"transfer-encoding: chunked" in headers.lower():
         decoded = bytearray()
         while body:
@@ -532,3 +563,80 @@ def authentication(work, state, pins, original, names, save, server_name=None):
         state.pop("clientJob", None)
         state["ownedReceipts"].pop(identifier, None)
         save()
+
+
+def _echo_command(path, request):
+    with socket.socket(socket.AF_UNIX) as control:
+        control.settimeout(5)
+        control.connect(path)
+        control.sendall((request + "\n").encode("ascii"))
+        control.shutdown(socket.SHUT_WR)
+        with control.makefile("rb") as stream:
+            result = stream.read(1025)
+    if len(result) > 1024:
+        raise InstallError("Unexpected Echo runtime response")
+    return result.decode("ascii").strip()
+
+
+def _echo_transition(command, verify, owner, action):
+    """The map has a single row. The installation lock serializes all writers."""
+    def current():
+        reply = command("show map virt@echo.map")
+        if not reply:
+            return None
+        row = re.fullmatch(r"0x[0-9a-f]+ active ([0-9a-f]{32})", reply)
+        if not row:
+            raise InstallError("Unexpected Echo runtime map")
+        return row[1]
+
+    def change(value):
+        request = "del map virt@echo.map active" if value is None else "add map virt@echo.map active " + value
+        if command(request) or current() != value:
+            raise InstallError("Echo route update was not confirmed")
+
+    before = current()
+    if before and before != owner:
+        if action != "echo-remove":
+            raise InstallError("Echo route already belongs to another run")
+        # This run has no route. Never remove the other run's mapping.
+        return
+    if action == "echo-check":
+        verify()
+        return
+    after = owner if action == "echo-add" else None
+    if before == after:
+        if after:
+            verify()
+        return
+    try:
+        change(after)
+        verify()
+    except Exception:
+        if current() == after:
+            change(before)
+        raise
+
+
+def echo_route(work, state, core, sni, port, owner, action):
+    if not re.fullmatch("[0-9a-f]{32}", owner or ""):
+        raise InstallError("Invalid Echo owner")
+    expected = {"echoManaged": True, "sni": sni, "port": port}
+    if not sni or not port or core["edge"].get("testTunnel") != expected:
+        raise InstallError("Echo reservation differs from the requested SNI or port")
+    edge = state["activeIngress"]["edge"]
+    value = owned(state, edge, "edge", work)
+    files = state["ownedReceipts"][edge]["files"]
+    if len(files) != 1 or not value["State"]["Running"]:
+        raise InstallError("No active Echo edge")
+    lines = work.read(files[0]["path"]).decode().splitlines()
+    if (f"    acl echo_name req.ssl_sni -i {sni}" not in lines or
+            f"    server tunnel 127.0.0.1:{port}" not in lines):
+        raise InstallError("Echo reservation differs from the accepted ingress")
+    path = f'/proc/{value["State"]["Pid"]}/root/tmp/echo.sock'
+    site = core.get("site", {})
+    root = site.get("root") if site.get("useExisting", True) else None
+
+    def verify():
+        website(state["siteDomain"], 443, webroot(root), site_status=200 if root else 403)
+
+    _echo_transition(lambda request: _echo_command(path, request), verify, owner, action)

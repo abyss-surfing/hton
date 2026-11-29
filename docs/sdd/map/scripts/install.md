@@ -8,7 +8,7 @@ This contract does not assert implemented methods or authorize execution.
 
 ## Methods and typed results
 
-- `run(common flags, source and saved settings) -> exit code`.
+- `run(common flags, source, saved settings and optional minimum install directory) -> exit code`.
 
 ## Calls
 
@@ -48,5 +48,17 @@ derived direct-Core/source-location comparison wording.
 
 The active minimum installer collects the OR-79 protocol, private user roster
 and website choices. `lib/minimum/install.py` coordinates the choices and native
-reconciliation. `lib/secrets_store.py` reads the private roster and repository.
-`lib/minimum/website.py` stages the validated static site.
+reconciliation. In an empty document root, `D` uses the saved website
+repository or asks for one, `G` generates a welcome page, and `N` serves the
+403 page. `lib/secrets_store.py` reads the private roster and repository.
+`lib/minimum/website.py` validates repository identifiers before retrieval and
+stages and validates bounded ZIP archives. `lib/minimum/website_reader.py`
+invokes the bundled Hetaira entry point with the validated remote and
+a single repository's read-only credentials mount. The minimum artifact
+includes its local Docker build context under `lib/minimum/website-reader/`.
+If the reader build fails and Buildx is absent from the installer's isolated
+Docker CLI configuration, it reports the missing system-wide plugin.
+On SSH denial, `website_reader.setup_ssh_key(directory, remote, ask)` uses
+the optional [registration interface](../../../INTERFACES.md#optional-hetaira-website-registration)
+and returns only when a HEAD retry is allowed. Only interactive installations
+can create keys or authorize a manual retry.

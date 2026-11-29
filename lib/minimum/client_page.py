@@ -5,14 +5,16 @@ import base64
 import datetime
 import hashlib
 import html
+import json
 import re
 import secrets
 import struct
 import zlib
 from collections import Counter
 from dataclasses import dataclass, field
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
+import profile_naming
 import qrcodegen
 from storage import InstallError, digest
 
@@ -22,20 +24,30 @@ SUBSCRIPTION_PREFIX = "/subscriptions/"
 SUBSCRIPTION_TOKEN = r"[A-Za-z0-9_-]{32}"
 _SUBSCRIPTION_STATE = "subscription-tokens.json"
 _SUBSCRIPTION_APPS = {"Incy": "incy://import/", "Happ": "happ://add/"}
-_KEY_EXTENSIONS = {
+KEY_EXTENSIONS = {
     "amnezia": "vpn",
     "amneziawg": "conf",
     "hysteria": "hy2",
     "mtproto": "txt",
     "outline-wss": "yaml",
+    "trusttunnel": "toml",
     "vless": "vless",
+    "vless-wss": "vless",
 }
 RESERVED_PATHS = {"admin", "api", "acme", "share", "vpn", ".well-known"}
 
-_SHARE_SCRIPT = """document.querySelectorAll('a[download]').forEach((link) => {
-    if (!navigator.share || !navigator.canShare || typeof File !== 'function') return;
+_SHARE_SCRIPT = r"""document.querySelectorAll('a[download]').forEach((link) => {
     const encoded = link.getAttribute('href').split(',')[1];
     const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+    link._shareContent = new TextDecoder().decode(bytes).replace(/\r?\n/g, '\r\n');
+    if (typeof Blob === 'function' && URL.createObjectURL) {
+        const url = URL.createObjectURL(new Blob([bytes], {type: 'application/octet-stream'}));
+        link.href = url;
+        window.addEventListener('pagehide', (event) => {
+            if (!event.persisted) URL.revokeObjectURL(url);
+        }, {once: true});
+    }
+    if (!navigator.share || !navigator.canShare || typeof File !== 'function') return;
     const data = {files: [new File([bytes], link.download, {type: 'application/octet-stream'})]};
     if (!navigator.canShare(data)) return;
     const button = document.createElement('button');
@@ -49,11 +61,66 @@ _SHARE_SCRIPT = """document.querySelectorAll('a[download]').forEach((link) => {
         }
     });
     link.after(' ', button);
-});"""
-_SHARE_SCRIPT += """
+});
+document.querySelectorAll('.send-email').forEach((button) => {
+    const group = button.closest('tbody');
+    const status = group.querySelector('.mail-status');
+    const inputs = group.querySelectorAll('.mail-option input');
+    const update = () => {
+        button.disabled = !Array.from(inputs).some((input) => input.checked);
+    };
+    inputs.forEach((input) => input.addEventListener('change', update));
+    update();
+    button.addEventListener('click', () => {
+        const recipient = group.querySelector('.mail-recipient');
+        const address = recipient ? encodeURIComponent(recipient.value).replace('%40', '@') : '';
+        const rows = group.querySelectorAll('.credential');
+        const items = [];
+        inputs.forEach((input) => {
+            if (!input.checked) return;
+            const row = rows[Number(input.dataset.credentialIndex)];
+            const link = row && row.querySelector('a[download]');
+            if (link && typeof link._shareContent === 'string')
+                items.push({name: link.download, content: link._shareContent});
+        });
+        if (!items.length) {
+            if (status) status.textContent = 'Select at least one credential';
+            return;
+        }
+        if (status) status.textContent = '';
+        const subject = encodeURIComponent(items.map((item) => item.name).join(', '));
+        const body = encodeURIComponent(items.map((item) => item.name + '\r\n' + item.content).join('\r\n\r\n'));
+        window.location.href = 'mailto:' + address + '?subject=' + subject + '&body=' + body;
+    });
+});
 document.querySelectorAll('a[data-import]').forEach((link) => {
     link.href = link.dataset.import + link.href;
-});"""
+});
+document.querySelectorAll('.client-toggle').forEach((button) => {
+    const rows = button.closest('tbody').querySelectorAll('.credential');
+    button.addEventListener('click', () => {
+        const expanded = button.getAttribute('aria-expanded') === 'true';
+        button.setAttribute('aria-expanded', String(!expanded));
+        rows.forEach((row) => { row.hidden = expanded; });
+    });
+});
+document.querySelectorAll('.copy-key').forEach((button) => {
+    const status = button.nextElementSibling;
+    button.addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(button.textContent);
+            status.textContent = 'Copied';
+        } catch {
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            status.textContent = 'Copy the selected key manually';
+        }
+    });
+});
+"""
 _SHARE_HASH = base64.b64encode(hashlib.sha256(_SHARE_SCRIPT.encode()).digest()).decode()
 
 _QR_ICON = (
@@ -80,6 +147,12 @@ _FORBIDDEN_KEYS = {
     "adminVpn", "serverPrivateKey", "apiKey", "apiPassword", "sudoers",
 }
 _ACTIVE = "active"
+_MAIL_DEFAULT_PROTOCOLS = {"vless", "amneziawg", "vless-wss"}
+_ROW_PROTOCOL_LABELS = {
+    "vless": "VLESS · Direct",
+    "vless-wss": "VLESS · Cloudflare (WSS)",
+    "amneziawg": "AmneziaWG · Direct",
+}
 
 
 class ClientPageError(InstallError):
@@ -94,6 +167,10 @@ class ClientPagePlan:
     coverage: str = "complete"
     refresh_seconds: int = 60
     missing: tuple = ()
+    domain_aliases: dict[str, str] = field(default_factory=dict)
+    name_template: str | None = None
+    server_name: str = "hton"
+    emails: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -205,7 +282,63 @@ def plan(page_settings, inventory, host_policy=None, reserved_paths=()) -> Clien
     if len(entries) > MAX_ENTRIES:
         raise ClientPageError("clientCoverageIncomplete: too many inventory entries")
     return ClientPagePlan(True, path, digest(path.encode())[:16], coverage,
-        refresh, tuple(missing))
+        refresh, tuple(missing), _field(page_settings, "domain_aliases", {}),
+        _field(page_settings, "name_template"), _field(page_settings, "server_name", "hton"),
+        _field(page_settings, "emails", {}))
+
+
+def entry_name(plan_value, entry):
+    client = _field(entry, "clientName") or _field(entry, "displayName")
+    credential = _field(entry, "credentialId")
+    protocol = _field(entry, "protocol")
+    transport = _field(entry, "transport")
+    if protocol == "trusttunnel" and transport in ("http2", "http3"):
+        protocol = protocol + "-" + transport
+    legacy = _field(entry, "keyLabel")
+    if legacy and plan_value.name_template is None:
+        label = _field(entry, "displayName") or client or credential
+        return (profile_naming.legacy_filename_stem(legacy, label, protocol),
+                legacy + "-Cloudflare" if protocol == "vless-wss" else legacy)
+    variables = profile_naming.template_variables(_field(entry, "siteHost"),
+        plan_value.domain_aliases, plan_value.server_name, protocol, client or credential, credential)
+    name = profile_naming.profile_name(plan_value.name_template or profile_naming.DEFAULT_TEMPLATE, variables)
+    if protocol == "vless-wss" and "vless-wss" not in name:
+        name += "-Cloudflare"
+    return name, name
+
+
+def named_payload(plan_value, entry, payload, name):
+    if _field(entry, "protocol") == "trusttunnel":
+        return re.sub(r"^name[ \t]*=[^\r\n]*", lambda _: "name = " + json.dumps(name, ensure_ascii=False),
+                      payload, count=1, flags=re.MULTILINE)
+    prefixes = ("vless://", "hysteria2://", "hy2://")
+    if _field(entry, "keyLabel") and plan_value.name_template is None:
+        prefixes += ("ss://",)
+    link = payload.rstrip("\r\n")
+    if link.startswith(prefixes) and link.splitlines() == [link]:
+        return link.split("#", 1)[0] + "#" + quote(name, safe="") + payload[len(link):]
+    return payload
+
+
+def _recipient_selector(addresses):
+    if not addresses:
+        return ""
+    options = "".join("<option>" + html.escape(address) + "</option>" for address in addresses)
+    return '<label>Email recipient <select class="mail-recipient">' + options + "</select></label>"
+
+
+def _mail_controls(rows, addresses):
+    options = []
+    for index, (protocol, label, _) in enumerate(rows):
+        checked = " checked" if protocol in _MAIL_DEFAULT_PROTOCOLS else ""
+        options.append(
+            '<label class="mail-option"><input type="checkbox" data-credential-index="'
+            + str(index) + '"' + checked + "> " + html.escape(str(label)) + "</label>")
+    return (
+        '<div class="mail-controls">' + _recipient_selector(addresses)
+        + '<span class="mail-options">' + "".join(options) + "</span>"
+        + '<button type="button" class="send-email">Email VPN</button>'
+        + '<span class="mail-status" role="status"></span></div>')
 
 
 def render(plan_value: ClientPagePlan, inventory, subscriptions=None) -> ClientPageArtifact:
@@ -217,62 +350,122 @@ def render(plan_value: ClientPagePlan, inventory, subscriptions=None) -> ClientP
     if any(_is_forbidden(entry) for entry in entries):
         raise ClientPageError("forbiddenCredential: an admin payload reached rendering")
     entries = entries[:MAX_ENTRIES]
-    rows = []
+    users = {}
+    shared_rows = []
     subscriptions = subscriptions or {}
     for entry in entries:
-        label = _field(entry, "displayName") or _field(entry, "credentialId") or "client"
+        label = str(_field(entry, "displayName") or _field(entry, "credentialId") or "client")
         protocol = _field(entry, "protocol") or "vpn"
+        transport = _field(entry, "transport")
+        row_protocol = protocol + " " + transport if transport in ("http2", "http3") else protocol
+        row_protocol = _ROW_PROTOCOL_LABELS.get(protocol, row_protocol)
         payload = _field(entry, "payload")
         if isinstance(payload, (bytes, bytearray)):
             payload = bytes(payload).decode("utf-8", "replace")
-        content = str(payload)
-        cell = "<pre>" + html.escape(content) + "</pre>"
-        if protocol in _KEY_EXTENSIONS:
-            host = _field(entry, "siteHost")
-            filename = "-".join(
-                re.sub(r"[^\w.-]+", "-", str(part or "")).strip(".-_")[:64] or fallback
-                for part, fallback in ((host, "server"), (label, "client"), (protocol, "vpn"))
-            )
+        filename, import_name = entry_name(plan_value, entry)
+        content = named_payload(plan_value, entry, str(payload), import_name)
+        key = "—"
+        if content.startswith(("ss://", "vless://")) and content.splitlines() == [content]:
+            key = ('<button type="button" class="copy-key" title="Copy key" '
+                   'aria-label="Copy key">' + html.escape(content)
+                   + '</button><span class="copy-status" role="status"></span>')
+        elif protocol != "amneziawg":
+            key = "<pre>" + html.escape(content) + "</pre>"
+        download = "—"
+        if protocol in KEY_EXTENSIONS:
             encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
-            extension = _KEY_EXTENSIONS[protocol]
+            extension = KEY_EXTENSIONS[protocol]
             download = (
                 '<a download="' + html.escape(filename) + f'.{extension}" '
                 'href="data:application/octet-stream;base64,'
                 + encoded + f'">Download .{extension}</a>')
-            cell = download if protocol == "amneziawg" else cell + download
+        imports = []
         if subscriptions:
             for app, scheme in _SUBSCRIPTION_APPS.items():
                 token = subscriptions.get((protocol, _field(entry, "credentialId"), app))
                 if token:
                     path = SUBSCRIPTION_PREFIX + token + ".txt"
-                    cell += (
+                    imports.append(
                         f'<div><a data-import="{scheme}" href="{path}">Open in {app}</a>'
                         f' · <a href="{path}">{app} subscription URL</a></div>')
-        cell += _qr_details(content)
-        rows.append(
-            "<tr><td>" + html.escape(str(protocol))
-            + "</td><td>" + html.escape(str(label))
-            + "</td><td>" + cell + "</td></tr>")
+        qr = _qr_details(content) or "—"
+        row = (
+            '<tr class="credential" hidden><th scope="row">' + html.escape(str(row_protocol))
+            + "</th><td>" + key + "</td><td>" + download + "</td><td>" + qr
+            + "</td><td>" + ("".join(imports) or "—") + "</td></tr>")
+        if _field(entry, "shared"):
+            shared_rows.append((label, protocol, row_protocol, row))
+        else:
+            identity = _field(entry, "clientName") or label
+            users.setdefault(identity, (label, []))[1].append((protocol, row_protocol, row))
+    if users:
+        shared = [(protocol, row_protocol, row)
+                  for _, protocol, row_protocol, row in shared_rows]
+        for _, rows in users.values():
+            rows.extend(shared)
+    else:
+        for label, protocol, row_protocol, row in shared_rows:
+            users.setdefault(label, (label, []))[1].append((protocol, row_protocol, row))
+    emails = _field(plan_value, "emails", {})
+    groups = [
+        '<tbody><tr class="client"><th scope="rowgroup" colspan="5">'
+        '<button type="button" class="client-toggle" aria-expanded="false">'
+        + html.escape(label) + "</button>"
+        + _mail_controls(rows, emails.get(identity, ()))
+        + "</th></tr>" + "".join(row for _, _, row in rows) + "</tbody>"
+        for identity, (label, rows) in sorted(users.items(), key=lambda item: item[1][0].casefold())
+    ]
     document = (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"robots\" content=\"noindex,nofollow,noarchive\">"
         "<meta name=\"referrer\" content=\"no-referrer\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         "<title>Client access</title>"
-        "<style>body{font-family:system-ui,sans-serif;margin:2rem;color:#111}"
-        "pre{white-space:pre-wrap;word-break:break-all;background:#f4f4f4;padding:.5rem}"
+        "<style>body{font-family:system-ui,sans-serif;margin:clamp(.75rem,3vw,2rem);color:#111}"
+        ".table-wrap{overflow:auto}table{width:100%;border-collapse:collapse}"
+        "th,td{text-align:left;vertical-align:top;padding:.5rem;border-bottom:1px solid #ddd}"
+        ".client th{padding:0;background:#f4f4f4}.client-toggle{width:100%;text-align:left;"
+        "font:inherit;padding:.65rem;border:0;background:transparent;cursor:pointer}"
+        ".client-toggle::before{content:'▸';display:inline-block;margin-right:.5rem}"
+        ".client-toggle[aria-expanded=true]::before{transform:rotate(90deg)}"
+        "pre{margin:0;max-width:40ch;white-space:pre-wrap;overflow-wrap:anywhere;"
+        "background:#f4f4f4;padding:.5rem}"
+        ".copy-key{display:block;width:min(34ch,55vw);overflow:hidden;text-overflow:ellipsis;"
+        "white-space:nowrap;font-family:monospace;text-align:left;cursor:copy;border:1px solid #a6bdc9;"
+        "background:#f4f9fc;padding:.6rem;border-radius:.5rem;color:#16405b}"
+        ".copy-key::before{display:block;margin-bottom:.3rem;content:attr(aria-label);font:600 .92rem system-ui;color:#075b86;word-break:normal}"
+        ".copy-key:hover{background:#e2f2fc}.copy-key:focus-visible{outline:3px solid #1678b5}"
+        ".route-help{max-width:65ch;background:#edf7f6;padding:.8rem;border-left:4px solid #08786d}"
+        ".mail-controls{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;"
+        "padding:.35rem .65rem .65rem}"
+        ".mail-options{display:flex;flex-wrap:wrap;gap:.35rem .75rem}"
+        ".mail-option{display:inline-flex;align-items:center;gap:.25rem;font-size:.9rem}"
+        ".mail-status{font-size:.85rem}"
+        ".copy-status{display:block;font-size:.85rem}"
         ".qr{margin:.5rem 0}.qr>summary{display:inline-flex;align-items:center;cursor:pointer;"
         "list-style:none;padding:.15rem .35rem;border:1px solid #bbb;border-radius:.25rem;background:#fafafa}"
         ".qr>summary::-webkit-details-marker{display:none}.qr>summary:hover{background:#eee}"
         ".qr-box{margin-top:.5rem;padding:.5rem;background:#fff;border:1px solid #bbb;"
         "border-radius:.25rem;display:inline-block;max-width:100%}"
-        ".qr-code{display:block;width:min(320px,80vw);height:auto;image-rendering:pixelated}</style>"
+        ".qr-code{display:block;width:min(320px,80vw);height:auto;image-rendering:pixelated}"
+        "@media(max-width:760px){table,tbody,.client,.client th{display:block}thead{display:none}"
+        ".credential:not([hidden]){display:grid;grid-template-columns:1fr auto;padding:.6rem 0;"
+        "border-bottom:1px solid #c7d6de}.credential>*{border:0;padding:.3rem;min-width:0}"
+        ".credential th,.credential td:first-of-type,.credential td:last-child{grid-column:1/-1}"
+        ".credential td:has(details[open]){grid-column:1/-1}"
+        ".copy-key{width:100%}.credential a{overflow-wrap:anywhere}.qr{margin:0}}</style>"
         "</head><body><h1>Client access</h1>"
         "<p>Coverage: " + html.escape(plan_value.coverage)
         + ". Generated: " + html.escape(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        + "</p><table border=\"1\" cellpadding=\"4\">"
-        "<thead><tr><th>Protocol</th><th>Client</th><th>Key</th></tr></thead><tbody>"
-        + "".join(rows) + "</tbody></table><script>" + _SHARE_SCRIPT
+        + "</p>"
+        + ('<p class="route-help"><strong>Using VLESS?</strong> If Direct fails, copy the Cloudflare '
+           '(WSS) key and import it as a new profile. Keep your direct profile.</p>'
+           if any(_field(e, "protocol") == "vless-wss" for e in entries) else "")
+        + '<div class="table-wrap"><table>'
+        "<thead><tr><th scope=\"col\">User / Protocol</th><th scope=\"col\">Key</th>"
+        "<th scope=\"col\">File</th><th scope=\"col\">QR</th>"
+        "<th scope=\"col\">Subscriptions</th></tr></thead>"
+        + "".join(groups) + "</table></div><script>" + _SHARE_SCRIPT
         + "</script></body></html>").encode()
     if len(document) > MAX_BYTES:
         raise ClientPageError("clientCoverageIncomplete: rendered page exceeds its byte bound")
@@ -285,7 +478,7 @@ def refresh(page_settings, inventory, store, save=None) -> dict:
         return _refresh(page_settings, inventory, store, save)
 
 
-def _subscription_credentials(inventory):
+def _subscription_credentials(plan_value, inventory):
     candidates = []
     for entry in inventory:
         payload = _field(entry, "payload")
@@ -303,7 +496,7 @@ def _subscription_credentials(inventory):
             auth = key[1]
             apps = ("Incy",)
         elif len(payload.splitlines()) == 1 and (
-                (protocol == "vless" and payload.startswith("vless://"))
+                (protocol in ("vless", "vless-wss") and payload.startswith("vless://"))
                 or (protocol == "hysteria" and payload.startswith(("hysteria2://", "hy2://")))):
             try:
                 auth, separator, _ = urlsplit(payload).netloc.rpartition("@")
@@ -312,11 +505,13 @@ def _subscription_credentials(inventory):
             if not separator or not auth:
                 continue
             auth = unquote(auth)
-            if protocol == "vless":
+            if protocol in ("vless", "vless-wss"):
                 auth = auth.lower()
             apps = _SUBSCRIPTION_APPS
         else:
             continue
+        _, import_name = entry_name(plan_value, entry)
+        payload = named_payload(plan_value, entry, payload, import_name)
         candidates.append((protocol, identifier, digest(auth.encode()), apps, payload))
     identifiers = Counter((protocol, identifier) for protocol, identifier, *_ in candidates)
     keys = Counter((protocol, key) for protocol, _, key, *_ in candidates)
@@ -327,13 +522,13 @@ def _subscription_credentials(inventory):
 
 
 def _refresh(page_settings, inventory, store, save):
-    inventory = list(inventory or ())
+    inventory = list(page_entries(page_settings, inventory or ()))
     previous = store.json(_SUBSCRIPTION_STATE, {})
     try:
         plan_value = plan(page_settings, inventory)
         subscriptions, files = {}, {}
         if plan_value.enabled:
-            for protocol, identifier, apps, payload in _subscription_credentials(inventory):
+            for protocol, identifier, apps, payload in _subscription_credentials(plan_value, inventory):
                 for app in apps:
                     key = digest(f"{plan_value.route_id}:{app}:{protocol}:{identifier}".encode())
                     token = previous.get(key) or secrets.token_urlsafe(24)
@@ -366,6 +561,29 @@ def _refresh(page_settings, inventory, store, save):
     if save:
         save()
     return dict(receipt, path=plan_value.path)
+
+
+def page_entries(settings, inventory):
+    hidden = {user.casefold() for user in _field(settings, "hidden_users", ())}
+    hidden_exact = set(_field(settings, "hidden_users_exact", ()))
+    aliases = {name.casefold(): label for name, label in _field(settings, "names", {}).items()}
+    key_label = _field(settings, "key_label")
+    for entry in inventory:
+        if not isinstance(entry, dict) or _is_forbidden(entry):
+            yield entry
+            continue
+        credential = str(entry.get("credentialId") or "")
+        protocol = entry.get("protocol")
+        prefix = {"outline-wss": "outline-", "amneziawg": "amneziawg-",
+                  "hysteria": "hysteria-"}.get(protocol, "")
+        user = str(entry.get("clientName") or credential.removeprefix(prefix))
+        if user in hidden_exact or user.casefold() in hidden:
+            continue
+        label = aliases.get(user.casefold()) or aliases.get(credential.casefold())
+        shared = (protocol, credential) in {("mtproto", "mtproto"), ("hysteria", "hysteria")}
+        yield {**entry, "clientName": None if shared else user or None,
+               "displayName": label or entry.get("displayName"),
+               "keyLabel": key_label, "shared": shared}
 
 
 def _reconcile_subscriptions(store, previous, files):

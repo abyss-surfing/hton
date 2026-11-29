@@ -24,7 +24,7 @@ hton_public_command() { hton_command_binding "${1:-}" >/dev/null; }
 hton_parse_common() {
   hton_bounded_arguments "$@" || return 2
   hton_cli_arguments=(); hton_cli_helper_flags=(); hton_cli_help=false; hton_cli_yes=false
-  hton_cli_json=false; hton_cli_quiet=false; hton_cli_dry_run=false
+  hton_cli_json=false; hton_cli_quiet=false; hton_cli_defaults=false; hton_cli_dry_run=false
   local argument literal=false
   for argument in "$@"; do
     if [[ "$literal" == true ]]; then hton_cli_arguments+=("$argument"); continue; fi
@@ -32,6 +32,7 @@ hton_parse_common() {
       --) literal=true ;;
       -h|--help) hton_cli_help=true ;;
       -y|--yes) hton_cli_yes=true ;;
+      --quite) hton_cli_defaults=true ;;
       --json) hton_cli_json=true ;;
       -q|--quiet) hton_cli_quiet=true ;;
       --dry-run) hton_cli_dry_run=true ;;
@@ -536,8 +537,18 @@ hton_install_elevate() {
 hton_install_target() {
   local source="$1" target="$2"
   shift 2
+  local -a setup_args=() delivery=(--source-dir "$source")
+  local arg
+  while (($#)); do
+    arg="$1"
+    shift
+    case "$arg" in
+      --install-dir) delivery+=(--install-dir "$target"); shift ;;
+      --install-dir=*) delivery+=(--install-dir "$target") ;;
+      *) setup_args+=("$arg") ;;
+    esac
+  done
   if [[ "$(readlink -f -- "$source")" != "$(readlink -f -- "$target")" ]]; then
-    local -a delivery=(--source-dir "$source")
     [[ "$hton_cli_json" == false ]] || delivery+=(--json)
     [[ "$hton_cli_quiet" == false ]] || delivery+=(--quiet)
     "$source/scripts/deploy" "${delivery[@]}" || return $?
@@ -546,7 +557,7 @@ hton_install_target() {
   [[ -x "$target/scripts/setup" ]] || { printf '%s\n' 'ERROR: target scripts/setup is missing; run scripts/install from the source checkout to deploy it' >&2; return 3; }
   local -a forwarded=("${hton_cli_helper_flags[@]}")
   [[ "$hton_cli_yes" == false ]] || forwarded+=(--yes)
-  HTON_INSTALL_SOURCE="$source" "$target/scripts/setup" "${forwarded[@]}" "$@"
+  HTON_INSTALL_SOURCE="$source" "$target/scripts/setup" "${forwarded[@]}" "${setup_args[@]}"
 }
 
 hton_minimum_setup() {
@@ -598,7 +609,7 @@ hton_cli() {
         *) hton_usage_error; return 2 ;;
       esac ;;
     install|setup)
-      hton_options 'profile site-domain certificate-email amnezia-container dns-credentials with without mtproto-camouflage outline-binary chain-sni hysteria-port test-sni test-tunnel-port' 'fresh docker-only menu skip-remap skip-start rotate-client-page no-test-tunnel' "${args[@]}"; hton_count 0 0
+      hton_options 'install-dir profile site-domain certificate-email amnezia-container dns-credentials with without mtproto-camouflage outline-binary chain-sni hysteria-port trusttunnel-port test-sni test-tunnel-port' 'fresh docker-only menu skip-remap skip-start rotate-client-page no-test-tunnel echo-managed' "${args[@]}"; hton_count 0 0
       [[ -z "${hton_option_seen[profile]:-}" ]] || hton_enum "${hton_option_values[profile]}" minimal home compat lab
       local minimum_profile=false
       if [[ -z "${hton_option_seen[profile]:-}" || "${hton_option_values[profile]}" == minimal ]]; then
@@ -607,12 +618,13 @@ hton_cli() {
           [[ -z "${hton_option_seen[$value]:-}" ]] || { printf '%s\n' 'ERROR: the minimum profile does not support fresh/menu/skip-remap/skip-start' >&2; return 2; }
         done
         [[ -z "${hton_option_seen[hysteria-port]:-}" ]] || hton_uint "${hton_option_values[hysteria-port]}" 1 65535
+        [[ -z "${hton_option_seen[trusttunnel-port]:-}" ]] || hton_uint "${hton_option_values[trusttunnel-port]}" 1024 65535
         if [[ -n "${hton_option_seen[test-sni]:-}" || -n "${hton_option_seen[test-tunnel-port]:-}" ]]; then
           [[ -n "${hton_option_seen[test-sni]:-}" && -n "${hton_option_seen[test-tunnel-port]:-}" ]] || { printf '%s\n' 'ERROR: --test-sni and --test-tunnel-port must be given together' >&2; return 2; }
           hton_uint "${hton_option_values[test-tunnel-port]}" 1024 65535
         fi
       else
-        for value in with without mtproto-camouflage outline-binary chain-sni hysteria-port rotate-client-page test-sni test-tunnel-port no-test-tunnel; do
+        for value in with without mtproto-camouflage outline-binary chain-sni hysteria-port trusttunnel-port rotate-client-page test-sni test-tunnel-port no-test-tunnel echo-managed; do
           [[ -z "${hton_option_seen[$value]:-}" ]] || { printf '%s\n' 'ERROR: protocol selection is implemented by the minimum profile; full-R1 module selection uses --profile/--menu' >&2; return 2; }
         done
       fi
@@ -631,7 +643,16 @@ hton_cli() {
         hton_ensure_python || return $?
       fi
       local installation_root current_directory
-      installation_root="$(/usr/bin/python3 -E -s -B "$root/lib/install_config.py" root "$root")" || return $?
+      local -a install_destination=() deploy_destination=()
+      if [[ -n "${hton_option_seen[install-dir]:-}" ]]; then
+        [[ "$command_name" == install && "$minimum_profile" == true ]] || {
+          printf '%s\n' 'ERROR: --install-dir is available only for minimum install' >&2
+          return 2
+        }
+        install_destination=("${hton_option_values[install-dir]}")
+        deploy_destination=(--install-dir "${install_destination[0]}")
+      fi
+      installation_root="$(/usr/bin/python3 -E -s -B "$root/lib/install_config.py" root "$root" "${install_destination[@]}")" || return $?
       current_directory="$(pwd -P)" || return $?
       if [[ "$command_name" == install ]]; then
         local source_dir
@@ -650,9 +671,9 @@ hton_cli() {
       fi
       if [[ "$command_name" == install && "$current_directory" != "$installation_root" ]]; then
         [[ -x "$root/scripts/deploy" ]] || { printf '%s\n' 'ERROR: scripts/deploy is missing from the source tree' >&2; return 3; }
-        "$root/scripts/deploy" --source-dir "$root" --dry-run --quiet || return $?
+        "$root/scripts/deploy" --source-dir "$root" "${deploy_destination[@]}" --dry-run --quiet || return $?
         if [[ "$hton_cli_dry_run" == true ]]; then
-          local -a deploy_preview=(--source-dir "$root" --dry-run)
+          local -a deploy_preview=(--source-dir "$root" "${deploy_destination[@]}" --dry-run)
           [[ "$hton_cli_json" == false ]] || deploy_preview+=(--json)
           [[ "$hton_cli_quiet" == false ]] || deploy_preview+=(--quiet)
           "$root/scripts/deploy" "${deploy_preview[@]}"
@@ -662,7 +683,7 @@ hton_cli() {
       if [[ "$command_name" == install && "$hton_cli_dry_run" != true ]]; then
         hton_source_update "$root" best-effort || return
         export HTON_SOURCE_UPDATED=1
-        installation_root="$(/usr/bin/python3 -E -s -B "$root/lib/install_config.py" root "$root")" || return $?
+        installation_root="$(/usr/bin/python3 -E -s -B "$root/lib/install_config.py" root "$root" "${install_destination[@]}")" || return $?
       fi
       if ((EUID != 0)) && [[ "$hton_cli_dry_run" != true ]]; then
         hton_install_elevate "$root" "$command_name" "${args[@]}"
@@ -679,12 +700,14 @@ hton_cli() {
       fi
       if [[ "$minimum_profile" == true ]]; then
         local -a minimum_args=()
-        for value in site-domain certificate-email amnezia-container dns-credentials with without mtproto-camouflage outline-binary chain-sni hysteria-port test-sni test-tunnel-port; do
+        for value in site-domain certificate-email amnezia-container dns-credentials with without mtproto-camouflage outline-binary chain-sni hysteria-port trusttunnel-port test-sni test-tunnel-port; do
           [[ -z "${hton_option_seen[$value]:-}" ]] || minimum_args+=("--$value" "${hton_option_values[$value]}")
         done
         [[ -z "${hton_option_seen[rotate-client-page]:-}" ]] || minimum_args+=(--rotate-client-page)
+        [[ -z "${hton_option_seen[echo-managed]:-}" ]] || minimum_args+=(--echo-managed)
         [[ -z "${hton_option_seen[no-test-tunnel]:-}" ]] || minimum_args+=(--no-test-tunnel)
         [[ "$hton_cli_yes" == false ]] || minimum_args+=(--yes)
+        [[ "$hton_cli_defaults" == false ]] || minimum_args+=(--quite)
         [[ "$hton_cli_json" == false ]] || minimum_args+=(--json)
         [[ "$hton_cli_quiet" == false ]] || minimum_args+=(--quiet)
         [[ "$hton_cli_dry_run" == false ]] || minimum_args+=(--dry-run)

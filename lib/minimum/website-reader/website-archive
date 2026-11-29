@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Run inside the disposable Hetaira reader container.
+set -euo pipefail
+
+credentials=/credentials
+if [ "${GIT_ASKPASS:-}" = "$0" ] && [ "$#" = 1 ]; then
+    case "$1" in
+        Username*) cat "$credentials/username" ;;
+        Password*) cat "$credentials/token" ;;
+        *) exit 1 ;;
+    esac
+    exit
+fi
+
+fail() {
+    printf 'hetaira website: %s\n' "$2" >&2
+    exit "$1"
+}
+
+[ "$#" = 1 ] || fail 2 'expected one website repository URL'
+remote="$1"
+host='[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?'
+user='[A-Za-z0-9][A-Za-z0-9_-]*'
+url_authority="$host(:[0-9]+)?"
+path='[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+'
+if [[ ! "$remote" =~ ^https://$url_authority/$path$ &&
+        ! "$remote" =~ ^ssh://($user@)?$url_authority/$path$ &&
+        ! "$remote" =~ ^$user@$host:$path$ ]]; then
+    fail 2 'expected a remote HTTPS or SSH repository without embedded credentials'
+fi
+
+umask 077
+work="$(mktemp -d)" || fail 5 'could not create the disposable repository directory'
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+
+git_reader() {
+    local ssh_command='ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/credentials/known_hosts -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10'
+    if [ -f "$credentials/id_ed25519" ]; then
+        ssh_command+=' -i /credentials/id_ed25519'
+    fi
+    local askpass=/bin/false
+    if [ -f "$credentials/username" ] && [ -f "$credentials/token" ]; then
+        askpass="$0"
+    fi
+    timeout 60s env -i PATH="$PATH" HOME="$work" LC_ALL=C \
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        GIT_ALLOW_PROTOCOL=https:ssh GIT_TERMINAL_PROMPT=0 \
+        GIT_SSH_COMMAND="$ssh_command" GIT_ASKPASS="$askpass" \
+        git -c 'credential.helper=' -c http.followRedirects=false "$@"
+}
+
+if ! git_reader ls-remote --exit-code -- "$remote" HEAD >head 2>error; then
+    if grep -qiE 'authentication failed|could not read username|permission denied \(publickey|HTTP.*(401|403)' error; then
+        fail 3 'repository access denied; check the website read credentials'
+    fi
+    if grep -qiE 'no .* host key is known' error; then
+        fail 6 'repository SSH host key is not in the website known hosts file'
+    fi
+    if grep -qiE 'host key verification failed|remote host identification has changed' error; then
+        fail 7 'repository SSH host key could not be verified'
+    fi
+    fail 4 'could not resolve repository HEAD; check the URL, access and connection'
+fi
+IFS=$'\t' read -r revision ref <head ||
+    fail 4 'repository did not return a default revision'
+[[ "$revision" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ && "$ref" = HEAD ]] ||
+    fail 4 'repository returned invalid HEAD metadata'
+
+object_format=sha1
+if [ "${#revision}" = 64 ]; then object_format=sha256; fi
+git_reader init --quiet --bare --template= --object-format="$object_format" source 2>error ||
+    fail 5 'could not initialize the disposable repository'
+git_reader -C source fetch --quiet --depth=1 --no-tags --no-recurse-submodules -- "$remote" "$revision" 2>error ||
+    fail 5 'could not fetch the resolved website revision'
+
+# Keep stdout empty until a complete, bounded archive is available.
+archive_limit=$((32 * 1024 * 1024))
+if git_reader -C source archive --format=zip --prefix=site/ "$revision" 2>error |
+        head -c "$((archive_limit + 1))" >website.zip; then
+    archive_status=0
+else
+    archive_status=1
+fi
+[ "$(wc -c <website.zip)" -le "$archive_limit" ] ||
+    fail 5 'website archive exceeds its size bound'
+[ "$archive_status" = 0 ] && [ -s website.zip ] ||
+    fail 5 'could not create the website archive'
+cat website.zip

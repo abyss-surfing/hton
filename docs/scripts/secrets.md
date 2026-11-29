@@ -14,6 +14,10 @@ Manage the standalone full-profile secrets repository.
 
 `set` prompts without echo when VALUE is omitted; `status` never prints secret values.
 
+Import preserves the installed client-access URL across profile deliveries.
+An explicit empty `root.core.clientAccessPage.path` disables the page. Use
+`scripts/install --rotate-client-page` to replace an active URL.
+
 ## Platform
 
 Linux and macOS only. The entry point is a Bash launcher and is not available on Windows.

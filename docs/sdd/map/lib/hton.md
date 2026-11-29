@@ -233,7 +233,9 @@ chosen command and literal typed options. setup never invokes deployment.
 
 hton_install_target(source, target, original_options...) is the post-privilege
 orchestration seam: compare physical CWD, deliver when outside, cd target and call
-its setup with literal options/common flags. No configuration or Docker policy.
+its setup with literal options/common flags. An explicit `--install-dir` passes
+the resolved target to deploy. Setup receives its own options and runs from
+that target. No configuration or Docker policy.
 It is tested with private command fixtures for order, CWD and failure propagation.
 
 `hton_minimum_setup(target, literal_core_options...)` runs the shared host-package

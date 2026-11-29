@@ -864,6 +864,10 @@ change is evidence of implementation, tests or production readiness.
   absent `core.clientAccessPage.path` as automatic publication, an explicit
   empty string as the operator's opt-out, and `--rotate-client-page` as explicit
   replacement; `secrets.token_urlsafe(24)` supplies the one safe segment.
+  The OR-61 clarification of 2026-12-03 requires profile import to preserve the
+  installed path across redeploys. The incoming profile can explicitly disable
+  the page with an empty path. Rotation updates the installed path for future
+  imports.
   After a successful install `publish_secret_share_artifacts` writes
   `amnezia-<name>.md`, `mtproto.md`, `hysteria.md`, `outline-<name>.yaml` and
   `client-page.md` to the runtime `.secrets/share` and to the source checkout's
@@ -1175,3 +1179,94 @@ Outline adds missing named keys alongside existing credentials. Hysteria2 uses
 on subsequent installs. Deploying this mode replaces the old shared password
 with personal keys. MTProto remains shared until the multi-secret backend or
 listener design is resolved.
+
+## Deploy protocol selection (OR-82)
+
+Use protocol display names in the installation menu and keep stable internal
+IDs. Outline uses the existing WSS runtime. TrustTunnel requires a separate
+server integration before it can be selectable.
+
+## HTTPS website choices and MTProto default (OR-83)
+
+Check `/var/www/html` before prompting. Refresh a Git checkout with a
+fast-forward-only pull if accepted. Serve an existing static index directly.
+For a missing site offer a Git repository, a generated page, or the HTTPS
+403 page. The minimum release packages a snapshot of the Hetaira archive
+entry point and its Docker build context. HTON builds the reader on demand
+using the pinned Debian base image, so both Hephaestus delivery modes and
+standalone HTON carry the same reader source. Hetaira owns the upstream
+entry point. Advance both copies together when changing the reader contract.
+Reuse an accepted MTProto SNI under the HTON domain or select a random
+single-word subdomain that does not collide with existing routes. Include it
+in the HTTPS certificate and serve its TLS fallback through local Caddy.
+When an interactive install replaces an invalid saved name, accepting the
+proposed hostname or entering another one authorizes the replacement.
+
+## Exact additional HTTPS site names (OR-84)
+
+- D140 — OR-84 implements exact additional HTTPS site names instead of rejecting
+  more than one `core.edge.domains` entry. The first entry stays canonical; later
+  exact names are validated, added to the certificate request, HAProxy allow-list,
+  Caddy hosts and TLS policy, and included in the accepted generation. They do not
+  become VPN, client-page or subscription hosts, and wildcards remain rejected.
+  This supersedes D125's one-site-name limitation for site names only; an
+  own-domain MTProto camouflage still requires the separate wildcard/SAN policy
+  described there. `secret-profile.py` accepts and prints the additional names so
+  deploy can preflight them.
+
+## Secret client access page layout (OR-85)
+
+- D184 — Group active credentials by their resolved display label in the
+  existing HTON client-page renderer. Keep per-credential downloads,
+  subscriptions and pre-rendered QR images in separate columns. The existing
+  CSP-hashed script controls disclosure and copies SS and VLESS URLs.
+- D185 — OR-85 uses case-folded ordering of display labels and a private
+  publication policy for omitted users and server-specific key labels.
+  Apply the policy to the page snapshot and its per-app subscriptions.
+- D186 — OR-85 uses the protected domain alias map and the configured
+  instance name for the shared download stem and VLESS import label. The
+  minimum profile naming library owns template variables and filename rules.
+
+## VPN export names and coverage (2026-12-04)
+
+[Owner requirements](OWNER-REQUIREMENTS.md#vpn-export-names-and-per-user-coverage-2026-12-04)
+apply to client-page downloads, native import names and private reports. Use
+one naming rule and store private files below `.secrets/share/profiles/<user>/`
+so different users can receive the same canonical filename without collisions.
+
+## Echo route ownership (OR-67, 2026-12-15)
+
+An explicit Echo reservation keeps the accepted HAProxy file immutable.
+The native validator checks the SNI guard and fixed loopback backend during
+installation. An empty in-memory HAProxy map rejects the reserved SNI.
+The installed minimum controller validates the active edge receipt and
+reservation under the installation and effect locks, then writes a single
+run identifier through the root-only Unix socket inside that container.
+The caller cannot supply a backend address or a runtime command.
+
+HTON reads the map back and checks the ordinary HTTPS response. On failure
+it restores the previous entry. Removal only affects the matching owner.
+A restart discards the map, so recovery cannot silently reopen a forward.
+This implements the dedicated TCP route in OR-67 on the current HTON edge.
+
+## Direct and Cloudflare profiles on the client page (2026-12-16)
+
+[Owner request](OWNER-REQUIREMENTS.md#direct-and-cloudflare-profiles-on-the-client-page-2026-12-16)
+
+The running Cloudflare WSS origin issues a separate UUID for each visible
+native VLESS identity. The page lists both routes together under the same
+user. Each has its own import name, download, QR and subscription tokens.
+Keep the connector's original test profile private. A stopped tunnel stays
+stopped when the page refreshes.
+
+## Email VPN selection on the client page (2026-12-17)
+
+[Owner request](OWNER-REQUIREMENTS.md#email-vpn-selection-on-the-client-page-2026-12-17)
+
+Each user group renders mail controls in its header: the configured recipient
+selector, checked-by-default options for VLESS Direct, AmneziaWG Direct and
+VLESS Cloudflare WSS, unchecked options for other credentials, and one Email
+VPN button. Clicking it opens a mailto draft whose subject lists selected
+download filenames and whose body concatenates each filename and credential
+text. Shared credentials are selectable per user group. The per-download
+Email VPN button is removed; file download and share actions remain.

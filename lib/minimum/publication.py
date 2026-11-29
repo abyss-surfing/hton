@@ -2,8 +2,12 @@
 from __future__ import annotations
 import ipaddress
 import json
+import re
+import time
+from urllib.error import URLError
 from urllib.parse import urlencode
-from docker import run
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from docker import run, valid_domain
 from storage import InstallError
 
 RESOLVERS = {'cloudflare': 'https://cloudflare-dns.com/dns-query', 'google': 'https://dns.google/resolve'}
@@ -96,3 +100,77 @@ def check(domain, edge, *, interactive, prompt):
         if prompt(text).lower() not in ('','retry'):
             raise InstallError('DNS setup cancelled; Amnezia was not changed')
     raise InstallError('DNS still differs after five checks; correct the records and repeat scripts/setup')
+
+
+class NoCloudflareRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def cloudflare_request(token, path, payload=None):
+    request = Request(
+        'https://api.cloudflare.com/client/v4' + path,
+        data=None if payload is None else json.dumps(payload).encode(),
+        headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
+    )
+    try:
+        with build_opener(ProxyHandler({}), NoCloudflareRedirects()).open(request, timeout=15) as response:
+            body = response.read(65537)
+            if len(body) > 65536:
+                raise ValueError("Cloudflare response exceeds its bound")
+            result = json.loads(body)
+    except (OSError, URLError, ValueError):
+        raise InstallError('Cloudflare DNS API request failed; check connectivity and token permissions') from None
+    if not isinstance(result, dict) or result.get('success') is not True:
+        raise InstallError('Cloudflare rejected the DNS request; check zone and DNS Edit permissions')
+    return result.get('result')
+
+
+def ensure_mtproto_dns(domain, hostname, edge, token):
+    """Create an exact DNS-only entry in an existing Cloudflare zone."""
+    if not valid_domain(domain) or not valid_domain(hostname) or domain == hostname:
+        raise InstallError('Cloudflare MTProto publication requires a dedicated DNS hostname')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{20,256}', token):
+        raise InstallError('Invalid Cloudflare API token format')
+    settings = edge.get('publication', {})
+    if not isinstance(settings, dict) or settings.get('mode', 'direct') != 'direct':
+        raise InstallError('Automatic MTProto DNS requires a direct publication entry point')
+    addresses = settings.get('addresses')
+    if addresses is not None and (not isinstance(addresses, list) or len(addresses) != 1):
+        raise InstallError('Automatic MTProto DNS requires exactly one public entry IPv4 address')
+    address = public_ipv4(addresses[0]) if addresses is not None else external_ipv4()
+    resolver = settings.get('resolver', 'cloudflare')
+    if records(domain, 'A', resolver) != [address] or records(domain, 'AAAA', resolver):
+        raise InstallError('Primary HTTPS DNS must resolve to the public entry IPv4 before MTProto publication')
+
+    labels = hostname.split('.')
+    for index in range(1, len(labels) - 1):
+        zone = '.'.join(labels[index:])
+        zones = cloudflare_request(token, '/zones?' + urlencode({'name': zone, 'status': 'active'}))
+        if not isinstance(zones, list):
+            raise InstallError('Unexpected Cloudflare zone response')
+        if zones:
+            if len(zones) != 1 or not re.fullmatch(r'[0-9a-f]{32}', zones[0].get('id', '')):
+                raise InstallError('Cloudflare DNS zone could not be uniquely identified')
+            break
+    else:
+        raise InstallError('No active Cloudflare zone found for the MTProto hostname')
+
+    path = '/zones/' + zones[0]['id'] + '/dns_records'
+    existing = cloudflare_request(token, path + '?' + urlencode({'name': hostname}))
+    if not isinstance(existing, list):
+        raise InstallError('Unexpected Cloudflare DNS record response')
+    desired = {'type': 'A', 'name': hostname, 'content': address, 'proxied': False}
+    routing = [record for record in existing if record.get('type') in ('A', 'AAAA', 'CNAME', 'NS')]
+    if routing:
+        if len(routing) != 1 or any(routing[0].get(key) != value for key, value in desired.items()):
+            raise InstallError('Cloudflare DNS conflict for ' + hostname + '; choose a dedicated MTProto hostname')
+    else:
+        cloudflare_request(token, path, {**desired, 'ttl': 60})
+
+    for attempt in range(61):
+        if records(hostname, 'A', resolver) == [address] and not records(hostname, 'AAAA', resolver):
+            return
+        if attempt < 60:
+            time.sleep(5)
+    raise InstallError('Cloudflare MTProto DNS has not propagated yet; repeat the installation after DNS propagation')

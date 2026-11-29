@@ -1257,6 +1257,10 @@ Source: owner instruction “слово хтонь в клиенте не нуж
 
 ## OR-61. One admin client-access URL, shared by all users (2026-11-07)
 
+Owner clarification (2026-12-03). Redeploying a server must preserve its secret
+client-access URL. Reimporting a delivered profile must preserve the installed
+bearer path. Changing an active bearer path requires explicit rotation.
+
 The credential page must be a single administrative URL, one for all users; it is
 not a per-user page. Its secret path is a bearer admin credential: the operator
 distributes that one URL deliberately, and every per-user share bundle keeps
@@ -1647,3 +1651,81 @@ and appear in Discovery.
 
 Source: owner request to verify protocol coverage and personal keys for
 users declared in the Tartarus deploy profile.
+
+## OR-82. Protocols selectable during deployment (2026-11-30)
+
+The HTON installation menu used by deploy must offer all supported optional
+protocols. Outline should be recognizable by name. TrustTunnel should be
+selectable once HTON provides the server runtime and client profile.
+
+Source: owner instruction of 2026-11-30 on the deploy protocol menu.
+
+## OR-83. Local HTTPS website and MTProto installation (2026-11-30)
+
+Use `/var/www/html` as the deployment website root. The owner corrected the root on 2026-12-01 to serve the existing Apache document root. A checkout offers Git
+pull by default or Skip. An existing HTML index without a checkout is used
+automatically. When neither exists, offer GitHub, Generate an Apache-style
+welcome page, or Skip. When MTProto is selected, use a suitable SNI that does not collide
+with the HTTPS site or REALITY.
+
+## OR-84. Exact additional HTTPS site names (2026-12-02)
+
+`core.edge.domains[0]` remains the canonical site. Later entries are exact
+additional HTTPS-only site names, not VPN endpoints, client-page routes or
+subscription hosts. The certificate, edge SNI allow-list and site routing must
+include them. Phase 0 adds direct DNS-only HTTPS site names on the Riga and US
+servers; Cloudflare proxying, a separate proxied zone, VPN endpoint moves and
+tunnels remain deferred.
+
+Source: owner Phase 0 decision of 2026-12-02.
+
+## OR-85. User rows on the secret client access page (2026-12-03)
+
+Show one table with a collapsed row for each user. Selecting a user reveals
+their protocol and credential rows, with separate columns for the key, file,
+QR and related actions. Generate the QR during HTML rendering and reveal it
+on demand. Selecting an `ss://` or `vless://` key copies the URL.
+
+Sort the user rows by display name without regard to case. Apply the requested
+display names and omissions through the private server profiles. Use a
+server-specific name for imported credentials that support a display label.
+
+Use one default name for downloads and the Xray client profile. Build it
+from the second-level domain alias, server name and protocol. Use the domain
+without dots when it has no alias. Keep the actual aliases in the private
+profile. Allow a configured name template and put filename generation and
+template variable construction in a separate library.
+
+## VPN export names and per-user coverage (2026-12-04)
+
+Use the configured domain alias, or the full domain when no alias exists,
+followed by the server name and protocol for downloadable VPN filenames and
+import labels where the protocol supports one. Distinguish transport variants
+when the server issues more than one profile for a protocol. Keep the actual
+server names and domain aliases in private settings.
+
+Generate a private report and the available enabled VPN profiles for every
+user. Include Outline and both TrustTunnel modes when configured, alongside
+the other usable protocols. Keep personal credentials bound to their owner.
+A genuinely shared server credential can appear in each user's report with an
+explicit shared label.
+
+## Direct and Cloudflare profiles on the client page (2026-12-16)
+
+Show both direct VLESS and Cloudflare WSS on the generated HTML access page
+when available. Make the two routes easy to distinguish and import separately.
+This extends OR-80 and OR-85.
+
+
+## Email VPN selection on the client page (2026-12-17)
+
+Show a per-user Email VPN action with checkboxes selecting the credentials to
+send. Default to VLESS direct, AmneziaWG direct and the Cloudflare tunnel
+(WSS) credential when present; allow all other available credentials to be
+selected. Send the selected credentials in one email draft through the
+existing recipient selector. Users without a configured recipient can enter
+one in the mail composer.
+
+Source: owner request dated 2026-12-17: “нет кнопки отправить емайл с
+галочками что отправить по умолчанию. vless/awg direct и clfl”, clarified
+“сclfl - cloud flare "тунель"”.

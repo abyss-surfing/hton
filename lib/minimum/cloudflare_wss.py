@@ -2,6 +2,7 @@
 import argparse
 import fcntl
 import json
+import hmac
 import os
 from pathlib import Path
 import re
@@ -10,7 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID, uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,12 +26,26 @@ def private_file(path):
     return path.read_text().strip()
 
 
+def protect_permissions(directory):
+    """Keep tunnel credentials private after the installer adopts .secrets."""
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError("The cloudflare-wss directory must be an owned directory")
+    os.chmod(directory, 0o700)
+    for path in directory.iterdir():
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError("Cloudflare WSS state must contain only owned regular files")
+        os.chmod(path, 0o600)
+
+
 def save(path, data):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as output:
         temporary = Path(output.name)
         try:
             output.write(data + "\n")
             output.close()
+            os.chmod(temporary, 0o600)
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -83,6 +98,83 @@ def render(host, client_id, route, connector):
     return config, compose, uri
 
 
+def personal_profiles(entries, seed, template):
+    """Use a separate UUID per native credential, rotated with its direct key."""
+    profiles = []
+    for entry in entries:
+        uri = entry.get("payload")
+        if entry.get("status") != "active" or not uri or entry.get("protocol") != "vless":
+            continue
+        try:
+            direct = UUID(urlsplit(uri).username)
+        except (ValueError, TypeError, AttributeError):
+            continue
+        message = direct.bytes + entry["credentialId"].encode()
+        key = UUID(bytes=hmac.digest(seed, message, "sha256")[:16], version=4)
+        profiles.append({**entry, "protocol": "vless-wss",
+                         "payload": "vless://" + str(key) + "@" + template.split("@", 1)[1]})
+    return profiles
+
+
+def page_profiles(entries, root):
+    """Only reconcile a running tunnel. Never start a disabled route on page refresh."""
+    directory = root / ".secrets/cloudflare-wss"
+    if not (directory / "compose.json").exists():
+        return []
+    if not entries and not (directory / "page-seed").exists():
+        return []
+    lock = None
+    try:
+        if directory.parent.is_symlink() or directory.is_symlink():
+            return []
+        lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        info = os.fstat(lock)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return []
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        compose = ["docker", "compose", "--project-name", PROJECT,
+                   "--file", str(directory / "compose.json")]
+
+        def run(*args):
+            return subprocess.run([*compose, *args], check=True, capture_output=True,
+                                  text=True, timeout=45).stdout
+
+        saved = json.loads(private_file(directory / "identity.json"))
+        config, definition, template = render(private_file(directory / "hostname"),
+            saved["id"], saved["path"], private_file(directory / "image"))
+        if definition != json.loads(private_file(directory / "compose.json")):
+            raise ValueError("Unexpected tunnel definition")
+        if set(run("ps", "--status", "running", "--services").split()) != {"origin", "connector"}:
+            return []
+        seed = directory / "page-seed"
+        if not seed.exists():
+            save(seed, secrets.token_hex(32))
+        secret = bytes.fromhex(private_file(seed))
+        if len(secret) != 32:
+            raise ValueError("Invalid page seed")
+        profiles = personal_profiles(entries, secret, template)
+        clients = config["inbounds"][0]["settings"]["clients"]
+        clients.extend({"id": key} for key in sorted(urlsplit(p["payload"]).username for p in profiles))
+        origin = directory / "origin.json"
+        applied = directory / "page-applied.json"
+        roster = [item["id"] for item in clients]
+        if (json.loads(private_file(origin)) != config or not applied.exists()
+                or json.loads(private_file(applied)) != roster):
+            # A replaced bind-mounted file requires new containers. Record success last.
+            applied.unlink(missing_ok=True)
+            save(origin, json.dumps(config, indent=2))
+            run("run", "--rm", "--no-deps", "origin", "run", "-test", "-config", "/origin.json")
+            run("up", "-d", "--force-recreate", "--wait")
+            save(applied, json.dumps(roster))
+        return profiles
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+        print("Cloudflare WSS profile refresh unavailable. Check the tunnel configuration.", file=sys.stderr)
+        return []
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "up", "status", "down"))
@@ -92,8 +184,9 @@ def main():
         if parent.is_symlink():
             raise ValueError("The private tunnel directory must not be a symlink")
     info = directory.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if info.st_uid != os.getuid():
         raise ValueError("The cloudflare-wss directory must have mode 0700 and belong to the caller")
+    protect_permissions(directory)
     lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     fcntl.flock(lock, fcntl.LOCK_EX)
     compose = ["docker", "compose", "--project-name", PROJECT,

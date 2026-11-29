@@ -80,6 +80,15 @@ physical-interface DNS capture, tunnel loss/reconnect, split/local zones and nat
 IPv6. Explicit bounded captures use synthetic query names and protected evidence;
 no additional destination/query logging or background public diagnostics.
 
+### Minimum private service
+
+A valid `core.dns` policy in the installation profile opts in to the private
+Unbound service. The packaged installer applies the Onomat-rendered policy at
+`127.0.0.1:1053` on TCP and UDP and checks both transports before accepting the
+generation. Omit the policy for a base installation. Private listener checks
+cover the built-in `localhost.` record. VPN resolver selection and public DoT
+have their own acceptance scenarios.
+
 ### M1 binding and example
 
 The Onomat DNS runtime owns the Unbound policy/render implementation, including

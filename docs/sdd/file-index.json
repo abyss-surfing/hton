@@ -14137,6 +14137,24 @@
       "calledBy": []
     },
     {
+      "id": "core.minimum.profile-naming",
+      "path": "lib/minimum/profile_naming.py",
+      "phase": "M1",
+      "kind": "source",
+      "purpose": "Shared filename and VLESS import label rules for the private client page",
+      "features": ["minimum-installation", "client-page"],
+      "methods": [
+        {"name": "valid_template", "arguments": "template", "returns": "bool"},
+        {"name": "template_variables", "arguments": "domain, aliases, server, protocol, client, credential", "returns": "template variables"},
+        {"name": "profile_name", "arguments": "validated template, variables", "returns": "safe filename stem"}
+      ],
+      "logic": ["Resolves a private alias or dotless base domain. Uses the instance name and protocol by default."],
+      "calls": [],
+      "calledBy": [
+        {"unit": "core.minimum.client-page", "method": "profile_name", "callerMethod": "_entry_name", "when": null}
+      ]
+    },
+    {
       "id": "core.minimum.client-page",
       "path": "lib/minimum/client_page.py",
       "phase": "M1",
@@ -14152,22 +14170,6 @@
       "calls": [{"unit": "core.minimum.storage", "method": "Store"}],
       "calledBy": [
         {"unit": "core.minimum.install", "method": "refresh", "callerMethod": "refresh_client_page", "when": null}
-      ]
-    },
-    {
-      "id": "core.minimum.qrcodegen",
-      "path": "lib/minimum/qrcodegen.py",
-      "phase": "M1",
-      "kind": "source",
-      "purpose": "Vendored MIT QR Code generator used by the client page renderer",
-      "features": ["minimum-installation", "client-page"],
-      "methods": [
-        {"name": "encode_binary", "arguments": "data, ecl", "returns": "QrCode"}
-      ],
-      "logic": ["Offline byte-mode QR generation; no network request or third-party QR service."],
-      "calls": [],
-      "calledBy": [
-        {"unit": "core.minimum.client-page", "method": "encode_binary", "callerMethod": "_qr_png", "when": null}
       ]
     },
     {

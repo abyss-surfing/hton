@@ -21,11 +21,9 @@ This contract does not assert implemented methods or authorize execution.
 
 ## Called by
 
-- `core.minimum.install.main` -> `plan`.
-
-- `core.minimum.install.main` -> `render`.
-
-- `core.minimum.install.main` -> `prepare`.
+- `core.minimum.private_dns.prepare` -> `plan` and `render`. HTON stages
+  the rendered artifacts, validates the configuration through the pinned
+  image, and applies the service.
 
 ## State, effects and errors
 

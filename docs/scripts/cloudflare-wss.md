@@ -42,3 +42,19 @@ external client cannot reach the WSS origin port on either VPS address family.
 `python3 lib/minimum/cloudflare_wss.py down` stops this route and preserves its
 credentials for later use. Remove the published application route in Cloudflare
 if retiring the hostname.
+
+## Personal profiles on the access page
+
+Expand a user and choose **VLESS · Direct** or **VLESS · Cloudflare (WSS)**.
+Copy the key, scan its QR code or use the download. Import WSS as a new
+profile in a client that supports VLESS over WebSocket with TLS. Existing
+direct profiles keep their original destination.
+
+The page refresh reads the visible native VLESS roster and checks that both
+Compose services are running. The first sync and subsequent roster changes
+validate the origin configuration and recreate the two tunnel containers.
+This can briefly interrupt WSS connections. Keep the private page-seed file
+with the tunnel identity. Replacing it rotates all personal WSS keys.
+Removing a native user removes the corresponding WSS key on the next
+successful sync. Check Cloudflare health separately. A stopped connector or
+a failed sync omits the WSS option. The page never publishes profile.uri.

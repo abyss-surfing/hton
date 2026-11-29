@@ -55,15 +55,22 @@ def target_directory(value):
     return path
 
 
-def deployment_root(source: Path):
-    return target_directory(load_settings(source.resolve()))
+def deployment_settings(source: Path, install_dir: str | None = None):
+    settings = load_settings(source.resolve())
+    if install_dir is not None:
+        settings.setdefault("installation", {})["directory"] = install_dir
+    return settings
+
+
+def deployment_root(source: Path, install_dir: str | None = None):
+    return target_directory(deployment_settings(source, install_dir))
 
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 3 or sys.argv[1] != "root":
-            raise ConfigError("usage: install_config.py root SOURCE_DIRECTORY")
-        print(deployment_root(Path(sys.argv[2])))
+        if len(sys.argv) not in (3, 4) or sys.argv[1] != "root":
+            raise ConfigError("usage: install_config.py root SOURCE_DIRECTORY [INSTALL_DIRECTORY]")
+        print(deployment_root(Path(sys.argv[2]), *sys.argv[3:]))
     except (ConfigError, OSError) as error:
         message = str(error) if isinstance(error, ConfigError) else "Installation configuration is unavailable"
         print("ERROR: " + message, file=sys.stderr)
