@@ -11,8 +11,9 @@ import struct
 import zlib
 from collections import Counter
 from dataclasses import dataclass, field
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
+import profile_naming
 import qrcodegen
 from storage import InstallError, digest
 
@@ -53,6 +54,30 @@ _SHARE_SCRIPT = """document.querySelectorAll('a[download]').forEach((link) => {
 _SHARE_SCRIPT += """
 document.querySelectorAll('a[data-import]').forEach((link) => {
     link.href = link.dataset.import + link.href;
+});
+document.querySelectorAll('.client-toggle').forEach((button) => {
+    const rows = button.closest('tbody').querySelectorAll('.credential');
+    button.addEventListener('click', () => {
+        const expanded = button.getAttribute('aria-expanded') === 'true';
+        button.setAttribute('aria-expanded', String(!expanded));
+        rows.forEach((row) => { row.hidden = expanded; });
+    });
+});
+document.querySelectorAll('.copy-key').forEach((button) => {
+    const status = button.nextElementSibling;
+    button.addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(button.textContent);
+            status.textContent = 'Copied';
+        } catch {
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            status.textContent = 'Copy the selected key manually';
+        }
+    });
 });"""
 _SHARE_HASH = base64.b64encode(hashlib.sha256(_SHARE_SCRIPT.encode()).digest()).decode()
 
@@ -94,6 +119,9 @@ class ClientPagePlan:
     coverage: str = "complete"
     refresh_seconds: int = 60
     missing: tuple = ()
+    domain_aliases: dict[str, str] = field(default_factory=dict)
+    name_template: str | None = None
+    server_name: str = "hton"
 
 
 @dataclass(frozen=True)
@@ -205,7 +233,31 @@ def plan(page_settings, inventory, host_policy=None, reserved_paths=()) -> Clien
     if len(entries) > MAX_ENTRIES:
         raise ClientPageError("clientCoverageIncomplete: too many inventory entries")
     return ClientPagePlan(True, path, digest(path.encode())[:16], coverage,
-        refresh, tuple(missing))
+        refresh, tuple(missing), _field(page_settings, "domain_aliases", {}),
+        _field(page_settings, "name_template"), _field(page_settings, "server_name", "hton"))
+
+
+def _entry_name(plan_value, entry):
+    client = _field(entry, "clientName") or _field(entry, "displayName")
+    credential = _field(entry, "credentialId")
+    protocol = _field(entry, "protocol")
+    legacy = _field(entry, "keyLabel")
+    if legacy and plan_value.name_template is None:
+        return profile_naming.legacy_filename_stem(legacy, client or credential, protocol), legacy
+    variables = profile_naming.template_variables(_field(entry, "siteHost"),
+        plan_value.domain_aliases, plan_value.server_name, protocol, client or credential, credential)
+    name = profile_naming.profile_name(plan_value.name_template or profile_naming.DEFAULT_TEMPLATE, variables)
+    return name, name
+
+
+def _named_payload(plan_value, entry, payload, name):
+    prefixes = ("vless://",)
+    if _field(entry, "keyLabel") and plan_value.name_template is None:
+        prefixes += ("ss://", "hysteria2://", "hy2://")
+    link = payload.rstrip("\r\n")
+    if link.startswith(prefixes) and link.splitlines() == [link]:
+        return link.split("#", 1)[0] + "#" + quote(name, safe="") + payload[len(link):]
+    return payload
 
 
 def render(plan_value: ClientPagePlan, inventory, subscriptions=None) -> ClientPageArtifact:
@@ -217,50 +269,70 @@ def render(plan_value: ClientPagePlan, inventory, subscriptions=None) -> ClientP
     if any(_is_forbidden(entry) for entry in entries):
         raise ClientPageError("forbiddenCredential: an admin payload reached rendering")
     entries = entries[:MAX_ENTRIES]
-    rows = []
+    users = {}
     subscriptions = subscriptions or {}
     for entry in entries:
-        label = _field(entry, "displayName") or _field(entry, "credentialId") or "client"
+        label = str(_field(entry, "displayName") or _field(entry, "credentialId") or "client")
         protocol = _field(entry, "protocol") or "vpn"
         payload = _field(entry, "payload")
         if isinstance(payload, (bytes, bytearray)):
             payload = bytes(payload).decode("utf-8", "replace")
-        content = str(payload)
-        cell = "<pre>" + html.escape(content) + "</pre>"
+        filename, import_name = _entry_name(plan_value, entry)
+        content = _named_payload(plan_value, entry, str(payload), import_name)
+        key = "—"
+        if content.startswith(("ss://", "vless://")) and content.splitlines() == [content]:
+            key = ('<button type="button" class="copy-key" title="Copy key" '
+                   'aria-label="Copy key">' + html.escape(content)
+                   + '</button><span class="copy-status" role="status"></span>')
+        elif protocol != "amneziawg":
+            key = "<pre>" + html.escape(content) + "</pre>"
+        download = "—"
         if protocol in _KEY_EXTENSIONS:
-            host = _field(entry, "siteHost")
-            filename = "-".join(
-                re.sub(r"[^\w.-]+", "-", str(part or "")).strip(".-_")[:64] or fallback
-                for part, fallback in ((host, "server"), (label, "client"), (protocol, "vpn"))
-            )
             encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
             extension = _KEY_EXTENSIONS[protocol]
             download = (
                 '<a download="' + html.escape(filename) + f'.{extension}" '
                 'href="data:application/octet-stream;base64,'
                 + encoded + f'">Download .{extension}</a>')
-            cell = download if protocol == "amneziawg" else cell + download
+        imports = []
         if subscriptions:
             for app, scheme in _SUBSCRIPTION_APPS.items():
                 token = subscriptions.get((protocol, _field(entry, "credentialId"), app))
                 if token:
                     path = SUBSCRIPTION_PREFIX + token + ".txt"
-                    cell += (
+                    imports.append(
                         f'<div><a data-import="{scheme}" href="{path}">Open in {app}</a>'
                         f' · <a href="{path}">{app} subscription URL</a></div>')
-        cell += _qr_details(content)
+        qr = _qr_details(content) or "—"
+        rows = users.setdefault(label, [])
         rows.append(
-            "<tr><td>" + html.escape(str(protocol))
-            + "</td><td>" + html.escape(str(label))
-            + "</td><td>" + cell + "</td></tr>")
+            '<tr class="credential" hidden><th scope="row">' + html.escape(str(protocol))
+            + "</th><td>" + key + "</td><td>" + download + "</td><td>" + qr
+            + "</td><td>" + ("".join(imports) or "—") + "</td></tr>")
+    groups = [
+        '<tbody><tr class="client"><th scope="rowgroup" colspan="5">'
+        '<button type="button" class="client-toggle" aria-expanded="false">'
+        + html.escape(label) + "</button></th></tr>" + "".join(rows) + "</tbody>"
+        for label, rows in sorted(users.items(), key=lambda user: user[0].casefold())
+    ]
     document = (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"robots\" content=\"noindex,nofollow,noarchive\">"
         "<meta name=\"referrer\" content=\"no-referrer\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         "<title>Client access</title>"
-        "<style>body{font-family:system-ui,sans-serif;margin:2rem;color:#111}"
-        "pre{white-space:pre-wrap;word-break:break-all;background:#f4f4f4;padding:.5rem}"
+        "<style>body{font-family:system-ui,sans-serif;margin:clamp(.75rem,3vw,2rem);color:#111}"
+        ".table-wrap{overflow:auto}table{width:100%;border-collapse:collapse}"
+        "th,td{text-align:left;vertical-align:top;padding:.5rem;border-bottom:1px solid #ddd}"
+        ".client th{padding:0;background:#f4f4f4}.client-toggle{width:100%;text-align:left;"
+        "font:inherit;padding:.65rem;border:0;background:transparent;cursor:pointer}"
+        ".client-toggle::before{content:'▸';display:inline-block;margin-right:.5rem}"
+        ".client-toggle[aria-expanded=true]::before{transform:rotate(90deg)}"
+        "pre{margin:0;max-width:40ch;white-space:pre-wrap;overflow-wrap:anywhere;"
+        "background:#f4f4f4;padding:.5rem}"
+        ".copy-key{max-width:min(36ch,55vw);overflow:hidden;text-overflow:ellipsis;"
+        "white-space:nowrap;font-family:monospace;text-align:left;cursor:copy}"
+        ".copy-status{display:block;font-size:.85rem}"
         ".qr{margin:.5rem 0}.qr>summary{display:inline-flex;align-items:center;cursor:pointer;"
         "list-style:none;padding:.15rem .35rem;border:1px solid #bbb;border-radius:.25rem;background:#fafafa}"
         ".qr>summary::-webkit-details-marker{display:none}.qr>summary:hover{background:#eee}"
@@ -270,9 +342,11 @@ def render(plan_value: ClientPagePlan, inventory, subscriptions=None) -> ClientP
         "</head><body><h1>Client access</h1>"
         "<p>Coverage: " + html.escape(plan_value.coverage)
         + ". Generated: " + html.escape(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        + "</p><table border=\"1\" cellpadding=\"4\">"
-        "<thead><tr><th>Protocol</th><th>Client</th><th>Key</th></tr></thead><tbody>"
-        + "".join(rows) + "</tbody></table><script>" + _SHARE_SCRIPT
+        + '</p><div class="table-wrap"><table>'
+        "<thead><tr><th scope=\"col\">User / Protocol</th><th scope=\"col\">Key</th>"
+        "<th scope=\"col\">File</th><th scope=\"col\">QR</th>"
+        "<th scope=\"col\">Subscriptions</th></tr></thead>"
+        + "".join(groups) + "</table></div><script>" + _SHARE_SCRIPT
         + "</script></body></html>").encode()
     if len(document) > MAX_BYTES:
         raise ClientPageError("clientCoverageIncomplete: rendered page exceeds its byte bound")
@@ -285,7 +359,7 @@ def refresh(page_settings, inventory, store, save=None) -> dict:
         return _refresh(page_settings, inventory, store, save)
 
 
-def _subscription_credentials(inventory):
+def _subscription_credentials(plan_value, inventory):
     candidates = []
     for entry in inventory:
         payload = _field(entry, "payload")
@@ -317,6 +391,8 @@ def _subscription_credentials(inventory):
             apps = _SUBSCRIPTION_APPS
         else:
             continue
+        _, import_name = _entry_name(plan_value, entry)
+        payload = _named_payload(plan_value, entry, payload, import_name)
         candidates.append((protocol, identifier, digest(auth.encode()), apps, payload))
     identifiers = Counter((protocol, identifier) for protocol, identifier, *_ in candidates)
     keys = Counter((protocol, key) for protocol, _, key, *_ in candidates)
@@ -327,13 +403,13 @@ def _subscription_credentials(inventory):
 
 
 def _refresh(page_settings, inventory, store, save):
-    inventory = list(inventory or ())
+    inventory = list(_page_entries(page_settings, inventory or ()))
     previous = store.json(_SUBSCRIPTION_STATE, {})
     try:
         plan_value = plan(page_settings, inventory)
         subscriptions, files = {}, {}
         if plan_value.enabled:
-            for protocol, identifier, apps, payload in _subscription_credentials(inventory):
+            for protocol, identifier, apps, payload in _subscription_credentials(plan_value, inventory):
                 for app in apps:
                     key = digest(f"{plan_value.route_id}:{app}:{protocol}:{identifier}".encode())
                     token = previous.get(key) or secrets.token_urlsafe(24)
@@ -366,6 +442,26 @@ def _refresh(page_settings, inventory, store, save):
     if save:
         save()
     return dict(receipt, path=plan_value.path)
+
+
+def _page_entries(settings, inventory):
+    hidden = {user.casefold() for user in _field(settings, "hidden_users", ())}
+    aliases = {name.casefold(): label for name, label in _field(settings, "names", {}).items()}
+    key_label = _field(settings, "key_label")
+    for entry in inventory:
+        if not isinstance(entry, dict) or _is_forbidden(entry):
+            yield entry
+            continue
+        credential = str(entry.get("credentialId") or "")
+        protocol = entry.get("protocol")
+        prefix = {"outline-wss": "outline-", "amneziawg": "amneziawg-",
+                  "hysteria": "hysteria-"}.get(protocol, "")
+        user = str(entry.get("clientName") or credential.removeprefix(prefix))
+        if user.casefold() in hidden:
+            continue
+        label = aliases.get(credential.casefold()) or aliases.get(user.casefold())
+        yield {**entry, "displayName": label or entry.get("displayName"),
+               "keyLabel": key_label}
 
 
 def _reconcile_subscriptions(store, previous, files):

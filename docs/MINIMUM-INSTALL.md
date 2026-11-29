@@ -141,16 +141,19 @@ renewal never migrates or restores.
   completion and written to `work/minimum/share/mtproto.txt` (0640
   `root:hton`, readable by the `hton` group).
 - Hysteria2 uses the pinned Hysteria server image on UDP/8443 (override with
-  `--hysteria-port`), personal credentials when installed with a deploy roster,
-  and the existing trusted site
-  certificate. It masquerades unauthenticated QUIC as the site. The authenticated
+  `--hysteria-port`) and the existing trusted site certificate. A new endpoint
+  installed with a deploy roster issues personal credentials. An existing
+  endpoint with a shared password keeps that password when users are added. It masquerades unauthenticated QUIC as the site. The authenticated
   client probe runs during cutover. The link is written to
   `work/minimum/share/hysteria.txt` (0640 `root:hton`).
 - Own Outline runs the pinned official `outline-ss-server` v1.9.2 binary on a
   loopback web listener with `websocket-stream` and `websocket-packet` paths.
   Caddy reverse-proxies those secret paths under the site TLS certificate, so
   Outline clients v1.15+ use `wss://<site-domain>/<path>` through HAProxy TCP/443.
-  `--outline-binary` supplies the pinned binary; its sha256 is verified.
+  The installer stages the official release binary at the default path when
+  Outline is enabled and the file is missing. This requires server access to
+  GitHub Releases. `--outline-binary` supplies a pre-staged binary for offline
+  installation. The SHA-256 is checked before using either binary.
   Each user gets a unique key and a separate
   `work/minimum/share/outline-<user>.yaml` (0640 `root:hton`); the user list is
   `work/minimum/secrets/outline-users.json`, generated from Amnezia client
@@ -348,3 +351,19 @@ transport security.
 
 If more than one container matches the native Xray command, pass the full ID
 through `--container`.
+
+
+### Cloudflare DNS for MTProto
+
+Managed installation with MTProto enabled can publish its dedicated hostname
+before certificate issuance. Place the Cloudflare token in the installed
+HTON root at `.secrets/cloudflare-api-token` as a root-owned file with mode
+`0600`. Use a token scoped to the existing DNS zone with Zone Read and DNS
+Edit. The token is optional and is never required for certificate renewal.
+
+The installer verifies the main site's public IPv4, creates a missing DNS-only
+A record for the selected MTProto hostname, and waits for public DNS before
+issuing the certificate. If a record at that hostname conflicts with the
+expected routing, choose another dedicated hostname. When the public entry
+IPv4 differs from the server's outbound IPv4, configure it explicitly in
+`core.edge.publication.addresses`.

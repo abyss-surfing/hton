@@ -87,7 +87,8 @@ def webroot(configured=None) -> bytes:
 
 def configs(domain, names, vpn_port, site_port, body, root=None, mtproto=None, outline=None,
             selfsteal=None, chain_sni=None, native_selfsteal=False, site_bind=None, client_page=None,
-            reality_names=(), test_tunnel=None, www_redirect=True, whoami_code=None):
+            reality_names=(), test_tunnel=None, www_redirect=True, whoami_code=None,
+            extra_site_domains=()):
     if native_selfsteal:
         if selfsteal:
             raise InstallError("Native self-steal and a separate REALITY container are mutually exclusive")
@@ -118,7 +119,17 @@ def configs(domain, names, vpn_port, site_port, body, root=None, mtproto=None, o
             raise InstallError("Test tunnel SNI must be separate from every production SNI")
         test_route = f"    use_backend test_tunnel if {{ req.ssl_sni -i {test_name} }}\n"
         test_backend = f"backend test_tunnel\n    server tunnel 127.0.0.1:{test_port} check\n"
-    allowed = " ".join(dict.fromkeys([domain, *aliases, *names] + ([camouflage] if camouflage else [])
+    extra_domains = list(dict.fromkeys(extra_site_domains))
+    if any(not isinstance(name, str) or not name or "*" in name for name in extra_domains):
+        raise InstallError("Additional site domains must be explicit names")
+    if domain in extra_domains or "www." + domain in extra_domains:
+        raise InstallError("Additional site domains must differ from the site and www names")
+    reserved = {*names, *reality_names,
+        *([camouflage] if camouflage else []), *([chain_sni] if chain_sni else []),
+        *([test_name] if test_name else [])}
+    if reserved.intersection(extra_domains):
+        raise InstallError("Additional site domains must be separate from every production SNI")
+    allowed = " ".join(dict.fromkeys([domain, *aliases, *extra_domains, *names] + ([camouflage] if camouflage else [])
         + ([chain_sni] if chain_sni else []) + ([test_name] if test_name else [])))
     selfsteal_route = (f"    use_backend selfsteal if {{ req.ssl_sni -i {chain_sni} }}\n"
         if selfsteal and chain_sni else "")
@@ -158,7 +169,11 @@ backend amnezia
         handle = [{"handler": "static_response", "headers": {"Content-Type": ["text/html; charset=utf-8"]}, "body": body.decode("utf-8"), "status_code": 200}]
     else:
         handle = [{"handler": "file_server", "root": "/site", "index_names": list(INDEX_NAMES), "hide": [".git", ".git/*"]}]
-    hosts = list(dict.fromkeys([domain] + ([chain_sni] if chain_sni else [])))
+    hosts = [domain, *extra_domains]
+    if chain_sni and chain_sni != domain:
+        hosts.append(chain_sni)
+    elif camouflage and (mtproto.get("fronting") or camouflage.endswith("." + domain)):
+        hosts.append(camouflage)
     outline_host = chain_sni or domain
     routes = []
     if whoami_code is not None:
@@ -352,12 +367,12 @@ def cleanup_temporary_jobs(work, state, save):
         save()
 
 
-def prepare(work, state, pins, certificate, domain, names, port, site_port, body, save, mtproto=None, outline=None, selfsteal=None, chain_sni=None, native_selfsteal=False, site_bind=None, client_page=None, reality_names=(), site_document_root=None, test_tunnel=None, www_redirect=True, whoami_code=None):
+def prepare(work, state, pins, certificate, domain, names, port, site_port, body, save, mtproto=None, outline=None, selfsteal=None, chain_sni=None, native_selfsteal=False, site_bind=None, client_page=None, reality_names=(), site_document_root=None, test_tunnel=None, www_redirect=True, whoami_code=None, extra_site_domains=()):
     root = site_root(site_document_root) if site_document_root is not None else None
     ha, site = configs(domain, names, port, site_port, body, root, mtproto=mtproto, outline=outline,
         selfsteal=selfsteal, chain_sni=chain_sni, native_selfsteal=native_selfsteal, site_bind=site_bind,
         client_page=client_page, reality_names=reality_names, test_tunnel=test_tunnel,
-        www_redirect=www_redirect, whoami_code=whoami_code)
+        www_redirect=www_redirect, whoami_code=whoami_code, extra_site_domains=extra_site_domains)
     token = digest(ha + site + (certificate / "fullchain.pem").read_bytes())[:24]
     directory = "artifacts/" + token
     for filename, content in (("haproxy.cfg", ha), ("caddy.json", site)):

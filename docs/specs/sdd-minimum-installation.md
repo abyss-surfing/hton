@@ -211,14 +211,21 @@ bounded HTTPS; also check AAAA, which this IPv4-only minimum cannot publish.
 DNS mismatch shows generic A/AAAA instructions and bounded manual retry, or an
 explicit error for noninteractive use. DNS APIs remain an explicit configured
 certificate alternative; DNS-01 does not by itself correct wrong site routing.
+Managed installation with MTProto and a protected Cloudflare API token can create
+a single DNS-only A record for the dedicated MTProto hostname in an active zone.
+It verifies the main site address first, preserves conflicting records, and waits
+for public resolution of the new entry before invoking the issuer.
 No identity discovery runs in background renewal, recovery or ordinary diagnostics.
 Publication observation is not a guarantee of incoming port reachability; actual
 CA validation and trusted served-certificate probes remain the readiness proof.
 
 Public bootstrap configuration ships no personal domain/email. Existing protected
 config retains instance values. Fresh installations prompt/persist missing values.
-The minimum profile must reject extra site names explicitly until multi-domain
-issuance/routing is implemented; never silently discard configured names.
+The minimum profile treats the first `core.edge.domains` entry as the canonical
+site and later entries as exact additional HTTPS-only site names. It validates
+and preserves them in the certificate request, HAProxy SNI allow-list and Caddy
+hosts; it never silently discards configured names. Wildcards and duplicates
+after canonicalisation remain rejected.
 
 Renewal window is derived from the certificate validity interval (one third of
 lifetime, bounded to 1–30 days), rather than assuming every certificate lasts
@@ -378,7 +385,12 @@ disabled.
   TLS certificate; HAProxy still owns TCP/443. Keys and paths are generated once
   and reused; the dynamic access key is written 0640 `root:hton` like the other
   share material. Disabling removes the listener without deleting the saved
-  material.
+  material. New container receipts bind the immutable native configuration
+  containing the admitted users. Before protocol planning, legacy receipts
+  that reference the shared user registry are moved to private immutable
+  snapshots. If the registry has changed, recovery verifies the saved native
+  configuration and reconstructs the registry bytes against the original
+  receipt digest. Recovery fails if either digest check fails.
 - AmneziaWG2: pinned `amneziawg-go:3.1.20260828` with `awg`/`awg-quick`, a
   persistent public UDP port and bridge-network `hton0`; `/dev/net/tun`,
   `NET_ADMIN`, contained forwarding/NAT and `/32` peer routes. Server and peer
@@ -453,6 +465,18 @@ Explicit `--with` or `--without` controls protocol selection directly.
 Basic retains admitted native clients. All adds missing names from private
 `.secrets/profile.yml` and derives protocol peers through the existing native
 client inventory. Existing client identities and credentials are retained.
-Website Default reads `site.githubRepository` from the private profile and
-stages the static tree beneath `/var/www/html`. Website None selects the
-existing 403 response. Automated operation reads the persisted runtime choices.
+Interactive website selection checks `/var/www/html`. A Git checkout offers
+fast-forward pull by default or Skip. A local HTML index is selected
+automatically. Otherwise Repository stages a public GitHub site, Generate
+stages an Apache-style welcome page, and Skip selects the HTTPS 403 page.
+Unattended installation leaves an existing checkout untouched and can still
+read the saved repository if no local site exists.
+
+### Outline release artifact
+
+When Outline is enabled, the minimum installer stages a missing managed
+executable from the pinned official Linux release and verifies the
+architecture-specific digest. A directory left at the default path stays in
+place and the installer stages the executable at a versioned sibling.
+If a saved executable disappeared, the installer returns to managed path
+selection. An explicit custom executable path is validated locally.

@@ -19,7 +19,7 @@ import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "lib/minimum"))
-from storage import InstallError, Store, digest  # noqa: E402
+from storage import InstallError, Store, digest, document  # noqa: E402
 
 REPOSITORY = ".secrets"
 PROFILE_FILE = "profile.yml"
@@ -115,11 +115,13 @@ def _private_write(path: Path, data: bytes) -> None:
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         os.write(fd, data)
+        if info is not None and os.geteuid() == 0:
+            os.fchown(fd, info.st_uid, info.st_gid)
+        os.fchmod(fd, 0o600)
         os.fsync(fd)
     finally:
         os.close(fd)
     os.replace(temporary, path)
-    os.chmod(path, 0o600)
 
 
 def user_names(root):
@@ -361,6 +363,11 @@ def import_secrets(root) -> dict:
         raise InstallError("Profile requires root and modules mappings")
     store = Store(root / "config", create=True)
     try:
+        page_path_key = "core.clientAccessPage.path"
+        saved_path = _get(document(store, "hton.yaml"), page_path_key)
+        if isinstance(saved_path, str) and _get(root_document, page_path_key) != "":
+            # A delivered profile may predate the server's generated or rotated URL.
+            _set(root_document, page_path_key, saved_path)
         imported = []
         features = {}
         for module_id, entry in modules.items():

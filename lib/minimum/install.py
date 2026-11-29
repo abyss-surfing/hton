@@ -54,6 +54,7 @@ UNIT_NAMES = ("hton-minimum-recovery.service", "hton-minimum-recovery.timer",
     "hton-minimum-usage.service", "hton-minimum-usage.timer",
     "hton-minimum-update.service", "hton-minimum-update.timer")
 CLIENT_PAGE_UNITS = ("hton-minimum-client-page.service", "hton-minimum-client-page.timer")
+MAINTENANCE_START_TIMEOUT = 420
 
 
 def image_lock():
@@ -212,7 +213,7 @@ def upgrade_state_fingerprints(config, work, state):
 
 
 @contextlib.contextmanager
-def installation_lock():
+def installation_lock(*, skip_if_busy=False, timeout=5, on_wait=None):
     _, file_mode = storage.modes()
     fd = os.open(ROOT / ".minimum.install.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, storage.LEGACY_FILE_MODE)
     try:
@@ -226,16 +227,22 @@ def installation_lock():
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0 or info.st_mode & 0o022:
             raise InstallError("Installation lock is unsafe")
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + timeout
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
+                if skip_if_busy:
+                    yield False
+                    return
                 if time.monotonic() >= deadline:
-                    raise InstallError("Another minimum install or renewal is running")
+                    raise InstallError("Another minimum install or maintenance task is running")
+                if on_wait is not None:
+                    on_wait()
+                    on_wait = None
                 time.sleep(0.05)
-        yield
+        yield True
     finally:
         os.close(fd)
 
@@ -295,23 +302,31 @@ def terminate_expired_actor(state):
 def interactive_install(args):
     return (getattr(args, "action", "install") == "install"
         and not getattr(args, "json", False) and not getattr(args, "quiet", False)
-        and sys.stdin.isatty())
+        and not getattr(args, "quite", False) and sys.stdin.isatty())
 
 
 def prompt(label, default=""):
     try:
-        with open("/dev/tty", "w", encoding="utf-8") as output, open("/dev/tty", "r", encoding="utf-8") as input_stream:
-            output.write(label + (" [" + default + "]" if default else "") + ": ")
-            output.flush()
-            value = input_stream.readline(1025).strip()
+        with open("/dev/tty", "w", encoding="utf-8") as output, open("/dev/tty", "rb") as input_stream:
+            while True:
+                output.write(label + (" [" + default + "]" if default else "") + ": ")
+                output.flush()
+                raw = input_stream.readline(1026)
+                if not raw:
+                    raise InstallError("Installation terminal closed before a choice was entered")
+                if len(raw.removesuffix(b"\n").removesuffix(b"\r")) > 1024:
+                    raise InstallError("Installation input exceeds its bound")
+                try:
+                    return raw.decode("utf-8").strip() or default
+                except UnicodeDecodeError:
+                    output.write("Input is not valid UTF-8. Enter your choice again.\n")
     except OSError as error:
         raise InstallError("Installation input requires a readable and writable local TTY") from error
-    if len(value) > 1024:
-        raise InstallError("Installation input exceeds its bound")
-    return value or default
 
 
-def install_choice(label, default, choices):
+def install_choice(label, default, choices, *, use_defaults=False):
+    if use_defaults:
+        return choices[default.casefold()]
     while True:
         answer = prompt(label, default).casefold()
         if answer in choices:
@@ -323,25 +338,55 @@ def install_selection(root, args, state):
     from secrets_store import user_names
 
     enabled = protocols.selected(root, args.with_features, args.without_features, state=state)
-    if not interactive_install(args) or getattr(args, "yes", False):
+    use_defaults = getattr(args, "quite", False)
+    if not use_defaults and (not interactive_install(args) or getattr(args, "yes", False)):
         return enabled, user_names(ROOT)
+
+    from functools import partial
+    choose = partial(install_choice, use_defaults=use_defaults)
     if args.with_features is None and args.without_features is None:
-        mode = install_choice("Installation settings [A]ll/[C]ustom", "A",
+        labels = {"mtproto": "MTProto", "hysteria": "Hysteria 2",
+                  "outline-wss": "Outline (WSS)", "amneziawg": "AmneziaWG"}
+        mode = choose(
+            "Which optional protocols should HTON enable?\n"
+            "  A) Enable all (" + ", ".join(labels[protocol] for protocol in protocols.PROTOCOLS) + ")\n"
+            "  C) Choose protocols one by one\n"
+            "  TrustTunnel: unavailable until the HTON server integration is ready.\n"
+            "Your choice", "A",
             {"a": "all", "all": "all", "c": "custom", "custom": "custom"})
         if mode == "all":
             enabled = set(protocols.PROTOCOLS)
         else:
             selected = set()
             for protocol in protocols.PROTOCOLS:
-                if install_choice(protocol + " [Y]es/[N]o", "Y" if protocol in enabled else "N",
+                if choose(labels[protocol] + " [Y]es/[N]o", "Y" if protocol in enabled else "N",
                         {"y": True, "yes": True, "n": False, "no": False}):
                     selected.add(protocol)
             enabled = selected
-    mode = install_choice("Users [B]asic/[A]ll", "B",
+    mode = choose(
+        "Should HTON add VPN users from the server's private profile?\n"
+        "  B) Keep existing VPN users, or create the initial user on a new install\n"
+        "  A) Also add missing users listed in .secrets/profile.yml\n"
+        "Your choice", "B",
         {"b": "basic", "basic": "basic", "a": "all", "all": "all"})
     users = user_names(ROOT) if mode == "all" else ()
-    args.website_mode = install_choice("Website /var/www/html [D]efault/[N]one", "D",
-        {"d": "default", "default": "default", "n": "none", "none": "none"})
+    root = website.WEB_ROOT
+    if website.has_checkout(root):
+        args.website_mode = choose(
+            "Update the website checkout at " + str(root) + "?\n"
+            "  P) Pull the latest changes\n"
+            "  S) Skip the update",
+            "P", {"p": "pull", "pull": "pull", "s": "local", "skip": "local"})
+    elif ingress.index_path(root) is not None:
+        args.website_mode = "local"
+    else:
+        args.website_mode = choose(
+            "Which site should HTON serve over HTTPS?\n"
+            "  R) Use a public GitHub repository\n"
+            "  G) Generate a simple Apache-style welcome page\n"
+            "  S) Skip website setup",
+            "S", {"r": "git", "git": "git", "g": "generate", "generate": "generate",
+                  "s": "skip", "skip": "skip"})
     progress(args, "Optional protocols: " + (", ".join(sorted(enabled)) or "none")
         + ". Users: " + mode + (" (" + str(len(users)) + " profiles)" if mode == "all" else "") + ". Website: " + args.website_mode + ".")
     return enabled, users
@@ -366,37 +411,66 @@ def consent(value, native, port):
     return scope
 
 
+def validate_site_aliases(domain, values):
+    if not isinstance(values, (list, tuple)):
+        raise InstallError("Additional site domains must be a list")
+    aliases = []
+    for value in values:
+        if not isinstance(value, str) or not docker.valid_domain(value):
+            raise InstallError("An additional site domain is not a valid DNS name")
+        if value == domain:
+            raise InstallError("An additional site domain must differ from the site domain")
+        if value == "www." + domain:
+            raise InstallError("The www alias is configured by core.edge.wwwRedirect")
+        if value in aliases:
+            raise InstallError("Additional site domains must be unique")
+        aliases.append(value)
+    return aliases
+
+
+def site_extra_domains(root, domain):
+    domains = root.get("core", {}).get("edge", {}).get("domains")
+    if not isinstance(domains, list) or not domains or domains[0] != domain:
+        return None
+    return validate_site_aliases(domain, domains[1:])
+
+
 def load_site_inputs(root, args):
     bootstrap = load_settings(SOURCE).get("core", {})
     saved_core = root.get("core", {})
     domains = saved_core.get("edge", {}).get("domains") or []
     bootstrap_domains = bootstrap.get("edge", {}).get("domains") or []
-    if not isinstance(domains, list) or not isinstance(bootstrap_domains, list) or len(domains) > 1 or (not domains and len(bootstrap_domains) > 1):
-        raise InstallError("This minimum profile supports one site name per installation; additional domains require the multi-domain implementation and are not ignored")
+    if not isinstance(domains, list) or not isinstance(bootstrap_domains, list):
+        raise InstallError("Configured site domains must be a list")
     saved_domain = domains[0] if domains else None
+    saved_aliases = list(domains[1:]) if domains else []
     saved_email = saved_core.get("certificates", {}).get("email")
     default_domain = bootstrap_domains[0] if bootstrap_domains else None
+    default_aliases = list(bootstrap_domains[1:]) if bootstrap_domains else []
     default_email = bootstrap.get("certificates", {}).get("email")
     domain = args.site_domain or saved_domain or default_domain
+    aliases = saved_aliases if domains else default_aliases
     email = args.certificate_email or saved_email or default_email
     if interactive_install(args):
         domain = domain or prompt("Site domain")
         email = email or prompt("Certificate account email")
     if not docker.valid_domain(domain) or not isinstance(email, str) or "@" not in email or len(email) > 254 or any(ord(c) < 33 for c in email):
         raise InstallError("A valid configured site domain and certificate account email are required")
+    aliases = validate_site_aliases(domain, aliases)
     if saved_domain and saved_domain != domain or saved_email and saved_email != email:
         raise InstallError("Saved site settings differ; explicit configuration review is required")
-    return domain, email
+    return domain, aliases, email
 
 
-def save_site_inputs(config, root, domain, email):
+def save_site_inputs(config, root, domain, aliases, email):
+    aliases = validate_site_aliases(domain, aliases)
     root.setdefault("schemaVersion", 1)
     installation = root.setdefault("installation", {})
     if installation.get("directory", str(ROOT)) != str(ROOT):
         raise InstallError("Saved installation directory differs; implicit relocation is forbidden")
     installation["directory"] = str(ROOT)
     core = root.setdefault("core", {})
-    core.setdefault("edge", {})["domains"] = [domain]
+    core.setdefault("edge", {})["domains"] = [domain, *aliases]
     core.setdefault("certificates", {})["email"] = email
     config.save("hton.yaml", root)
 
@@ -487,7 +561,8 @@ def unit_preflight(work_root, extra=()):
 def install_units(work, client_page_enabled=False, refresh_seconds=60):
     extra = CLIENT_PAGE_UNITS if client_page_enabled else ()
     unit_preflight(work.root, extra)
-    common = "[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nWorkingDirectory=" + str(ROOT) + "\nTimeoutStartSec=420\n"
+    common = ("[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nWorkingDirectory="
+        + str(ROOT) + f"\nTimeoutStartSec={MAINTENANCE_START_TIMEOUT}\n")
     for role, schedule in (("recovery", "OnBootSec=15s\nOnUnitInactiveSec=15s"), ("renew", "OnCalendar=*-*-* 03,15:00:00\nRandomizedDelaySec=1h\nPersistent=true")):
         action = "recover" if role == "recovery" else "renew"
         service = f"hton-minimum-{role}.service"
@@ -1046,6 +1121,15 @@ class Installation:
                 if verify_native:
                     ingress.authentication(self.work, self.state, pins, self.state["replacement"],
                         names, self.save, server_name=chain_sni)
+            for extra in self.state.get("siteAliases") or []:
+                for _ in range(20):
+                    try:
+                        ingress.website(extra, 443, body)
+                        break
+                    except (OSError, ssl.SSLError):
+                        time.sleep(0.25)
+                else:
+                    raise InstallError("Trusted website TLS verification failed for " + extra)
             self.phase("acceptance")
             protocols.promote(self.work, self.state)
             for identifier in self.state["candidateIngress"].values():
@@ -1165,8 +1249,8 @@ def refresh_client_page(config, work, state, protocol_plan=None):
         return client_page.refresh(page, (), work)
     stored = work.json("client-page/inventory.json")
     protocol_entries = list(stored) if isinstance(stored, list) else []
+    domain = state.get("siteDomain")
     if protocol_plan is not None:
-        domain = state.get("siteDomain")
         if domain:
             protocol_entries = protocol_page_entries(protocol_plan, domain, page.names)
             work.save("client-page/inventory.json", protocol_entries)
@@ -1183,11 +1267,11 @@ def refresh_client_page(config, work, state, protocol_plan=None):
     if identifier:
         try:
             native = managed_amnezia.client_inventory(docker.native_config(identifier),
-                page.names, link_label=configuration.connection_label(root.get("instance")))
+                page.names)
         except (InstallError, OSError):
             native = [{"credentialId": "native-amnezia", "protocol": "vless",
                 "status": "unavailable", "payload": None}]
-    inventory = [{**entry, "siteHost": entry.get("siteHost") or state.get("siteDomain")}
+    inventory = [{**entry, "siteHost": domain or entry.get("siteHost")}
                  if isinstance(entry, dict) else entry for entry in protocol_entries + native]
     return client_page.refresh(page, inventory, work)
 
@@ -1229,19 +1313,53 @@ def resolve_site_root(document_root, domain, args):
     if not isinstance(site, dict):
         raise InstallError("core.site must be a mapping")
     mode = getattr(args, "website_mode", None)
-    if mode == "none":
-        site["useExisting"] = False
-        return None
-    if mode == "default":
-        from secrets_store import website_repository
+    if mode == "pull":
+        try:
+            website.pull(website.WEB_ROOT)
+        except website.PullError as error:
+            use_defaults = getattr(args, "quite", False)
+            if not use_defaults and (not interactive_install(args) or getattr(args, "yes", False)):
+                raise
+            print(str(error), file=sys.stderr)
+            decision = install_choice(
+                "  S) Serve the current website and continue HTON setup\n"
+                "  Q) Stop HTON setup",
+                "S", {"s": "local", "q": "stop"}, use_defaults=use_defaults)
+            if decision == "stop":
+                raise
+            args.website_mode = mode = decision
+            progress(args, "Website update skipped after failed pull.")
+    if (mode in ("pull", "local", "skip")
+            or (mode is None and getattr(args, "action", "install") == "install"
+                and (website.has_checkout(website.WEB_ROOT)
+                     or ingress.index_path(website.WEB_ROOT) is not None))):
+        root = website.WEB_ROOT
+        if not root.is_dir() or ingress.index_path(root) is None:
+            site.update({"root": str(root), "useExisting": False})
+            progress(args, "No index found at " + str(root) + "; serving the HTTPS 403 page.")
+            return None
+        destination = ingress.site_root(str(root))
+        site.update({"root": str(destination), "useExisting": True})
+        return destination
+    if mode == "generate":
+        destination = website.generate()
+        site.update({"root": str(destination), "useExisting": True})
+        return destination
+    if mode == "git" or (mode is None and getattr(args, "action", "install") == "install"):
+        from secrets_store import set_value, website_repository
 
-        repository = website_repository(ROOT)
+        if mode == "git":
+            repository = prompt("Public GitHub repository for the default site (owner/repo or HTTPS URL)")
+            if not repository:
+                raise InstallError("A public GitHub repository is required for the Git website option")
+        else:
+            repository = website_repository(ROOT)
         if repository:
             destination = website.stage(repository)
+            if mode == "git":
+                set_value(ROOT, "site.githubRepository", repository)
             site.update({"root": str(destination), "useExisting": True})
             return destination
-        site["useExisting"] = True
-        progress(args, "Website repository is absent from the private profile; checking the local website.")
     if site.get("useExisting") is False:
         return None
     configured = site.get("root")
@@ -1765,15 +1883,20 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
     config = config or Store(ROOT / "config", create=True)
     state = managed_state_record(work)
     if state is None:
-        domain, email = load_site_inputs(root, args)
+        domain, extra_domains, email = load_site_inputs(root, args)
         state = {"schemaVersion": 1, "kind": "managed", "instance": secrets.token_hex(16),
             "operation": secrets.token_hex(16), "container": None, "imageDigest": None,
             "configDigest": None, "port": None, "phase": "prepared", "lease": 0,
-            "sitePort": 9443, "protocols": {}, "siteDomain": domain, "certificateEmail": email}
+            "sitePort": 9443, "protocols": {}, "siteDomain": domain,
+            "siteAliases": extra_domains, "certificateEmail": email}
     state.setdefault("instance", secrets.token_hex(16))
     state.setdefault("ownedReceipts", {})
     domain = state["siteDomain"]
     email = state["certificateEmail"]
+    configured_aliases = site_extra_domains(root, domain)
+    extra_domains = (list(configured_aliases) if configured_aliases is not None
+        else list(state.get("siteAliases") or []))
+    state["siteAliases"] = extra_domains
     test_tunnel = configure_test_tunnel(root, args, domain)
     enabled, profile_names = install_selection(root, args, state)
     configured_site = resolve_site_root(root, domain, args)
@@ -1911,7 +2034,32 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
         config.save("hton.yaml", root)
         reality_names = reality_certificate_names(domain, plan.server_names)
         aliases = site_aliases(root, domain)
-        request_names = [*aliases, *reality_names]
+        native_server = json.loads(docker.native_config(container))
+        mtg_port = protocols.mtproto_port(state, values) if "mtproto" in enabled else None
+        protocol_plan = protocols.plan(config, work, state, pins, domain, list(plan.server_names),
+            enabled, args, values, ask=prompt if interactive else (lambda _label, default: default),
+            confirm=lambda label: interactive and prompt(label, "N").lower() in ("y", "yes"),
+            native_server=native_server, chain_sni=None, site_port=state["sitePort"],
+            migrate_native=False, bridge_gateway=bridge_gateway, mtg_port=mtg_port,
+            profile_users=profile_names, site_aliases=aliases,
+            interactive_mtproto=interactive and not getattr(args, "yes", False),
+            mtproto_zone=certificate_settings.get("wildcardDomain"))
+        request_names = [*aliases, *extra_domains, *reality_names]
+        if protocol_plan.get("mtproto"):
+            hostname = protocol_plan["mtproto"]["camouflage"]
+            request_names.append(hostname)
+            token_file = ROOT / ".secrets/cloudflare-api-token"
+            if args.action == "install" and (token_file.exists() or token_file.is_symlink()):
+                token_store = Store(token_file.parent)
+                try:
+                    token = token_store.read(token_file.name, limit=1024)
+                finally:
+                    token_store.close()
+                if not token or not token.isascii():
+                    raise InstallError("Cloudflare API token is missing or invalid")
+                progress(args, "Publishing MTProto DNS through Cloudflare.")
+                publication.ensure_mtproto_dns(
+                    domain, hostname, root["core"].get("edge", {}), token.decode("ascii").strip())
         wildcard = (challenge == "dns-01"
             and certificate_settings.get("wildcardDomain") == domain)
         progress(args, "Checking HTTPS certificate coverage and completing any required issuance.")
@@ -1920,16 +2068,8 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
             challenge=challenge, http_settings=certificate_settings.get("http", {}),
             names=list(request_names), wildcard=wildcard)
 
-        native_server = json.loads(docker.native_config(container))
-        mtg_port = protocols.mtproto_port(state, values) if "mtproto" in enabled else None
-        protocol_plan = protocols.plan(config, work, state, pins, domain, list(plan.server_names),
-            enabled, args, values, ask=prompt if interactive else (lambda _label, default: default),
-            confirm=lambda label: interactive and prompt(label, "N").lower() in ("y", "yes"),
-            native_server=native_server, chain_sni=None, site_port=state["sitePort"],
-            migrate_native=False, bridge_gateway=bridge_gateway, mtg_port=mtg_port,
-            profile_users=profile_names)
         validate_test_tunnel(test_tunnel, [
-            domain, *aliases, *plan.server_names,
+            domain, *aliases, *extra_domains, *plan.server_names,
             *([protocol_plan["mtproto"]["camouflage"]] if protocol_plan.get("mtproto") else []),
         ])
         protocols.record_state(state, protocol_plan)
@@ -1947,7 +2087,7 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
         core = root.setdefault("core", {})
         core.setdefault("edge", {}).setdefault("listen", {}).update(
             {"transport": "tcp", "port": 443, "scope": "public", "addressFamilies": ["ipv4"]})
-        core["edge"]["domains"] = [domain]
+        core["edge"]["domains"] = [domain, *extra_domains]
         root.setdefault("features", {})["foreign-amnezia"] = {"enabled": True}
         protocols.save_config(config, root, protocol_plan)
         config.save("hton.yaml", root)
@@ -1972,6 +2112,7 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
             native_selfsteal=native_selfsteal,
             site_bind=bridge_gateway, client_page=client_page_arg,
             reality_names=tuple(reality_names),
+            extra_site_domains=tuple(extra_domains),
             site_document_root=str(configured_site) if configured_site is not None else None,
             test_tunnel=test_tunnel, www_redirect=bool(aliases),
             whoami_code=root.get("core", {}).get("whoamiCode"))
@@ -2031,14 +2172,35 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
             ingress.owned(state, identifier, role)
             docker.command("container", "start", identifier)
         progress(args, "Verifying HTTPS and VPN connectivity.")
-        for _ in range(20):
+        for attempt in range(20):
             try:
                 ingress.website(domain, 443, body)
                 break
-            except (OSError, ssl.SSLError):
-                time.sleep(0.25)
-        else:
-            raise InstallError("Managed trusted website TLS verification failed")
+            except OSError as error:
+                if attempt < 19:
+                    time.sleep(0.25)
+                    continue
+                if isinstance(error, ssl.SSLCertVerificationError):
+                    reason = f"certificate verification failed (OpenSSL code {error.verify_code})"
+                elif isinstance(error, ssl.SSLError):
+                    reason = "TLS handshake or stream failed"
+                elif isinstance(error, TimeoutError):
+                    reason = "localhost TCP/443 or its HTTPS response timed out"
+                elif error.errno is not None:
+                    reason = f"localhost TCP/443 connection failed (errno {error.errno})"
+                else:
+                    reason = "localhost HTTPS transport failed"
+                raise InstallError(f"Managed trusted website TLS verification failed: {reason}") from None
+        for extra in extra_domains:
+            for attempt in range(20):
+                try:
+                    ingress.website(extra, 443, body)
+                    break
+                except OSError:
+                    if attempt < 19:
+                        time.sleep(0.25)
+                        continue
+                    raise InstallError(f"Managed trusted website TLS verification failed for {extra}") from None
         ingress.authentication(work, state, pins, container, list(plan.server_names), save)
         protocols.probe(work, state, pins, protocol_plan, domain)
         protocols.promote(work, state)
@@ -2059,6 +2221,7 @@ def run_managed(config, work, root, module_doc, args, values=None, pins_override
         accepted["generation"] = digest(body + (certificate / "fullchain.pem").read_bytes()
             + json.dumps(pins, sort_keys=True).encode() + protocol_plan["generation"].encode()
             + json.dumps(test_tunnel, sort_keys=True).encode()
+            + json.dumps(extra_domains).encode()
             + (str(page_value.get("path", "")) if page_enabled else "").encode()
             + (b"\0wwwRedirect=false" if not aliases else b"")
             + str(root.get("core", {}).get("whoamiCode") or "").encode())
@@ -2132,6 +2295,7 @@ def main(argv=None):
     parser.add_argument("--no-test-tunnel", action="store_true")
     parser.add_argument("--rotate-client-page", action="store_true")
     parser.add_argument("--yes", action="store_true")
+    parser.add_argument("--quite", action="store_true", help="use the default install choices without prompting")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -2173,14 +2337,14 @@ def main(argv=None):
     if args.action == "client-page-refresh":
         if not (ROOT / "work/minimum").exists() or not (ROOT / "config").exists():
             return 0
-        config = Store(ROOT / "config")
-        work = Store(ROOT / "work/minimum")
-        try:
-            state = state_record(work) or {}
-            refresh_client_page(config, work, state)
-        finally:
-            config.close()
-            work.close()
+        # Installation owns the accepted inventory and publishes its own page.
+        with installation_lock(skip_if_busy=True) as acquired:
+            if not acquired:
+                return 0
+            with contextlib.closing(Store(ROOT / "config")) as config, \
+                    contextlib.closing(Store(ROOT / "work/minimum")) as work:
+                state = state_record(work) or {}
+                refresh_client_page(config, work, state)
         return 0
     if args.action == "recover":
         if not (ROOT / "work/minimum").exists():
@@ -2216,7 +2380,9 @@ def main(argv=None):
     managed_mode = (isinstance(early_module, dict)
         and isinstance(early_module.get("settings"), dict)
         and early_module["settings"].get("mode") == "provision")
-    with installation_lock():
+    lock_timeout = MAINTENANCE_START_TIMEOUT + 5 if args.action == "install" else 5
+    with installation_lock(timeout=lock_timeout,
+            on_wait=lambda: progress(args, "Waiting for the current HTON operation to release its lock.")):
         state = state_record(work) if work else None
         managed_state = managed_state_record(work) if work else None
         if managed_mode and state is None:
@@ -2312,7 +2478,7 @@ def main(argv=None):
             saved_email = saved_email or state["certificateEmail"]
         metadata = saved_core.get("certificates", {})
 
-        domain, email = load_site_inputs(root, args)
+        domain, extra_domains, email = load_site_inputs(root, args)
         test_tunnel = configure_test_tunnel(root, args, domain)
         chain_sni = (getattr(args, "chain_sni", None)
             or (state.get("chainSni") if state else None)
@@ -2425,7 +2591,7 @@ def main(argv=None):
         if not state and not interactive:
             raise InstallError("Amnezia port change requires explicit approval in an interactive install")
         config = config or Store(ROOT / "config", create=True)
-        save_site_inputs(config, root, domain, email)
+        save_site_inputs(config, root, domain, extra_domains, email)
         certificate_defaults = load_settings(SOURCE).get("core", {}).get("certificates", {})
         challenge = certificates.select_policy(root, state, config, args.dns_credentials, defaults=certificate_defaults)
         certificate_settings = root["core"]["certificates"]
@@ -2455,7 +2621,7 @@ def main(argv=None):
                 "originalNativeNames": native["names"],
                 "nativeStructureDigest": docker.native_structure_digest(docker.native_config(value["Id"])),
                 "binaryDigest": native["binaryDigest"], "nativeVersion": native["nativeVersion"],
-                "siteDomain": domain, "certificateEmail": email,
+                "siteDomain": domain, "siteAliases": extra_domains, "certificateEmail": email,
                 "portBasis": digest(module_bytes) if module_bytes is not None else None,
                 "configurationCommitted": False,
                 "port": port, "sitePort": site_port, "approval": approval, "phase": "prepared", "lease": 0,
@@ -2464,6 +2630,7 @@ def main(argv=None):
             work.save("original.json", value)
             work.save("state.json", state)
         operation = Installation(config, work, state, reporter=lambda text: progress(args, text))
+        state["siteAliases"] = extra_domains
         if "originalNativeNames" not in state:
             original_config = json.loads(docker.native_config(state["originalId"]))
             state["originalNativeNames"] = original_config["inbounds"][0]["streamSettings"]["realitySettings"]["serverNames"]
@@ -2505,7 +2672,9 @@ def main(argv=None):
             confirm=lambda label: interactive and prompt(label, "N").lower() in ("y", "yes"),
             native_server=native_server, chain_sni=chain_sni, site_port=site_port,
             migrate_native=migrate_native, bridge_gateway=bridge_gateway, mtg_port=mtg_port,
-            profile_users=profile_names)
+            profile_users=profile_names, site_aliases=site_aliases(root, domain),
+            interactive_mtproto=interactive and not getattr(args, "yes", False),
+            mtproto_zone=root["core"]["certificates"].get("wildcardDomain"))
         plan_native = protocol_plan.get("native") if migrate_native else None
         active_names = plan_native["names"] if plan_native else native_names
         native_migration = None
@@ -2530,7 +2699,7 @@ def main(argv=None):
         operation.save()
         aliases = site_aliases(root, domain)
         validate_test_tunnel(test_tunnel, [
-            domain, *aliases, *active_names,
+            domain, *aliases, *extra_domains, *active_names,
             *([chain_sni] if chain_sni else []),
             *([protocol_plan["mtproto"]["camouflage"]] if protocol_plan.get("mtproto") else []),
         ])
@@ -2552,9 +2721,11 @@ def main(argv=None):
             if original["Name"] != "/" + state["originalParked"] or original["State"]["Running"] or original["HostConfig"]["RestartPolicy"]["Name"] != "no":
                 raise InstallError("Retained original restart/name state drifted; no changes performed")
         progress(args, "Checking the HTTPS certificate and automatic renewal.")
-        legacy_names = aliases.copy()
+        legacy_names = [*aliases, *extra_domains]
         if chain_sni and chain_sni != domain:
             legacy_names.append(chain_sni)
+        elif not chain_sni and protocol_plan.get("mtproto"):
+            legacy_names.append(protocol_plan["mtproto"]["camouflage"])
         legacy_wildcard = (challenge == "dns-01"
             and root["core"]["certificates"].get("wildcardDomain") == domain)
         certificate = certificates.ensure(config, work, state, pins, domain, email, args.dns_credentials, operation.save,
@@ -2566,6 +2737,7 @@ def main(argv=None):
         generation = digest(body + (certificate / "fullchain.pem").read_bytes()
             + json.dumps(pins, sort_keys=True).encode() + protocol_plan["generation"].encode()
             + json.dumps(test_tunnel, sort_keys=True).encode()
+            + json.dumps(extra_domains).encode()
             + (str(page_value.get("path", "")) if page_enabled else "").encode()
             + (b"\0wwwRedirect=false" if not aliases else b"")
             + str(root.get("core", {}).get("whoamiCode") or "").encode())
@@ -2577,6 +2749,8 @@ def main(argv=None):
             ingress.website(domain, 443, body)
             if chain_sni:
                 ingress.website(chain_sni, 443, body)
+            for extra in extra_domains:
+                ingress.website(extra, 443, body)
             protocols.verify_active(work, state, pins, protocol_plan, domain)
             if args.action != "renew":
                 ingress.authentication(work, state, pins, state["replacement"], active_names, operation.save)
@@ -2615,6 +2789,7 @@ def main(argv=None):
             chain_sni=chain_sni, native_selfsteal=bool(plan_native),
             site_bind=(bridge_gateway if plan_native and not chain_sni else None),
             client_page=client_page_arg,
+            extra_site_domains=tuple(extra_domains),
             site_document_root=str(configured_site) if configured_site is not None else None,
             test_tunnel=test_tunnel, www_redirect=bool(aliases),
             whoami_code=root.get("core", {}).get("whoamiCode"))

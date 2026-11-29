@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import clients
+import profile_naming
 from storage import InstallError, Store, digest, parse_document
 
 ROOT_DOCUMENT = "hton.yaml"
@@ -236,6 +237,11 @@ class ClientPage:
     path: str = ""
     names: dict = field(default_factory=dict)
     refresh_seconds: int = 60
+    hidden_users: tuple[str, ...] = ()
+    key_label: str | None = None
+    domain_aliases: dict[str, str] = field(default_factory=dict)
+    name_template: str | None = None
+    server_name: str = "hton"
 
     @property
     def enabled(self) -> bool:
@@ -597,7 +603,34 @@ def _validate_client_page(root, result) -> ClientPage:
     if type(refresh) is not int or not 10 <= refresh <= 3600:
         result.add("clientPage.refreshSeconds", "core.clientAccessPage.refreshSeconds")
         refresh = 60
-    return ClientPage(path, dict(names), refresh)
+    hidden = raw.get("hiddenUsers", [])
+    if not isinstance(hidden, list) or any(not isinstance(user, str) or not user.strip() for user in hidden):
+        result.add("clientPage.hiddenUsers", "core.clientAccessPage.hiddenUsers")
+        hidden = []
+    key_label = raw.get("keyLabel")
+    if key_label is not None:
+        key_label = connection_label({"label": key_label})
+        if key_label is None:
+            result.add("clientPage.keyLabel", "core.clientAccessPage.keyLabel")
+    aliases = {}
+    raw_aliases = raw.get("domainAliases", {})
+    try:
+        if not isinstance(raw_aliases, dict):
+            raise ConfigError("expected a domain-to-alias mapping")
+        for domain, alias in raw_aliases.items():
+            canonical = canonical_name(domain)
+            if canonical in aliases or not profile_naming.valid_alias(alias):
+                raise ConfigError("invalid or duplicate domain alias")
+            aliases[canonical] = alias
+    except ConfigError:
+        result.add("clientPage.domainAliases", "core.clientAccessPage.domainAliases")
+    template = raw.get("nameTemplate")
+    if template is not None and not profile_naming.valid_template(template):
+        result.add("clientPage.nameTemplate", "core.clientAccessPage.nameTemplate")
+        template = None
+    server = _mapping(root.get("instance")).get("name")
+    return ClientPage(path, dict(names), refresh, tuple(hidden), key_label, aliases,
+        template, server if isinstance(server, str) and server.strip() else "hton")
 
 
 def client_page(root) -> ClientPage:

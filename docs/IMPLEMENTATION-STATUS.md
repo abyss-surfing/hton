@@ -1614,3 +1614,14 @@ AllowedIPs/Endpoint/PersistentKeepalive`) and its endpoint/address validation.
 Local D6ton verification is provided by `scripts/awg-verify`; it was not executed
 in this environment because the Docker daemon was unavailable, so runtime
 interoperability remains unverified here.
+
+### Exact additional HTTPS site names (2026-12-02)
+
+OR-84/D140 implements exact additional HTTPS-only site names. The first
+`core.edge.domains` entry remains the canonical site; later entries are validated
+and added to the certificate request, HAProxy SNI allow-list, Caddy site hosts
+and TLS policy, and to the accepted generation. They are not VPN, client-page or
+subscription hosts, and wildcards remain rejected. `secret-profile.py` accepts
+and prints them. Unit coverage includes site-input round trips, validation,
+ingress routing and the deploy profile; fleet/multi-domain selection and
+challenge coordination remain unimplemented.

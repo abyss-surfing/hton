@@ -24,7 +24,7 @@ hton_public_command() { hton_command_binding "${1:-}" >/dev/null; }
 hton_parse_common() {
   hton_bounded_arguments "$@" || return 2
   hton_cli_arguments=(); hton_cli_helper_flags=(); hton_cli_help=false; hton_cli_yes=false
-  hton_cli_json=false; hton_cli_quiet=false; hton_cli_dry_run=false
+  hton_cli_json=false; hton_cli_quiet=false; hton_cli_defaults=false; hton_cli_dry_run=false
   local argument literal=false
   for argument in "$@"; do
     if [[ "$literal" == true ]]; then hton_cli_arguments+=("$argument"); continue; fi
@@ -32,6 +32,7 @@ hton_parse_common() {
       --) literal=true ;;
       -h|--help) hton_cli_help=true ;;
       -y|--yes) hton_cli_yes=true ;;
+      --quite) hton_cli_defaults=true ;;
       --json) hton_cli_json=true ;;
       -q|--quiet) hton_cli_quiet=true ;;
       --dry-run) hton_cli_dry_run=true ;;
@@ -685,6 +686,7 @@ hton_cli() {
         [[ -z "${hton_option_seen[rotate-client-page]:-}" ]] || minimum_args+=(--rotate-client-page)
         [[ -z "${hton_option_seen[no-test-tunnel]:-}" ]] || minimum_args+=(--no-test-tunnel)
         [[ "$hton_cli_yes" == false ]] || minimum_args+=(--yes)
+        [[ "$hton_cli_defaults" == false ]] || minimum_args+=(--quite)
         [[ "$hton_cli_json" == false ]] || minimum_args+=(--json)
         [[ "$hton_cli_quiet" == false ]] || minimum_args+=(--quiet)
         [[ "$hton_cli_dry_run" == false ]] || minimum_args+=(--dry-run)

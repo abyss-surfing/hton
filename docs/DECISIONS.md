@@ -864,6 +864,10 @@ change is evidence of implementation, tests or production readiness.
   absent `core.clientAccessPage.path` as automatic publication, an explicit
   empty string as the operator's opt-out, and `--rotate-client-page` as explicit
   replacement; `secrets.token_urlsafe(24)` supplies the one safe segment.
+  The OR-61 clarification of 2026-12-03 requires profile import to preserve the
+  installed path across redeploys. The incoming profile can explicitly disable
+  the page with an empty path. Rotation updates the installed path for future
+  imports.
   After a successful install `publish_secret_share_artifacts` writes
   `amnezia-<name>.md`, `mtproto.md`, `hysteria.md`, `outline-<name>.yaml` and
   `client-page.md` to the runtime `.secrets/share` and to the source checkout's
@@ -1175,3 +1179,45 @@ Outline adds missing named keys alongside existing credentials. Hysteria2 uses
 on subsequent installs. Deploying this mode replaces the old shared password
 with personal keys. MTProto remains shared until the multi-secret backend or
 listener design is resolved.
+
+## Deploy protocol selection (OR-82)
+
+Use protocol display names in the installation menu and keep stable internal
+IDs. Outline uses the existing WSS runtime. TrustTunnel requires a separate
+server integration before it can be selectable.
+
+## HTTPS website choices and MTProto default (OR-83)
+
+Check `/var/www/html` before prompting. Refresh a Git checkout with a
+fast-forward-only pull if accepted. Serve an existing static index directly.
+For a missing site offer a public repository, a generated page, or Skip.
+Reuse an accepted MTProto SNI under the HTON domain or select a random
+single-word subdomain that does not collide with existing routes. Include it
+in the HTTPS certificate and serve its TLS fallback through local Caddy.
+When an interactive install replaces an invalid saved name, accepting the
+proposed hostname or entering another one authorizes the replacement.
+
+## Exact additional HTTPS site names (OR-84)
+
+- D140 — OR-84 implements exact additional HTTPS site names instead of rejecting
+  more than one `core.edge.domains` entry. The first entry stays canonical; later
+  exact names are validated, added to the certificate request, HAProxy allow-list,
+  Caddy hosts and TLS policy, and included in the accepted generation. They do not
+  become VPN, client-page or subscription hosts, and wildcards remain rejected.
+  This supersedes D125's one-site-name limitation for site names only; an
+  own-domain MTProto camouflage still requires the separate wildcard/SAN policy
+  described there. `secret-profile.py` accepts and prints the additional names so
+  deploy can preflight them.
+
+## Secret client access page layout (OR-85)
+
+- D184 — Group active credentials by their resolved display label in the
+  existing HTON client-page renderer. Keep per-credential downloads,
+  subscriptions and pre-rendered QR images in separate columns. The existing
+  CSP-hashed script controls disclosure and copies SS and VLESS URLs.
+- D185 — OR-85 uses case-folded ordering of display labels and a private
+  publication policy for omitted users and server-specific key labels.
+  Apply the policy to the page snapshot and its per-app subscriptions.
+- D186 — OR-85 uses the protected domain alias map and the configured
+  instance name for the shared download stem and VLESS import label. The
+  minimum profile naming library owns template variables and filename rules.

@@ -16,12 +16,17 @@ Implemented methods do not imply product/live acceptance.
 
 - `refresh(accepted snapshot, native observations, journal, Store) -> ClientPageReceipt or withdrawn`; the persisted receipt omits the bearer path and the in-memory return carries it to the route writer.
 
-For each supported active entry, render embeds a separate download from the
-accepted payload. The protocol determines the file extension. Render also
+Render groups active entries by resolved display label in a single table.
+Initially hidden credential rows expose separate actions, including clipboard
+copy for SS and VLESS URLs. For each supported active entry, render embeds a
+separate download from the accepted payload. The protocol determines the file extension. Render also
 embeds a locally generated collapsible PNG QR for the exact payload; the QR is
 omitted when the payload exceeds its byte capacity.
 
 ## Calls
+
+- `render` and subscription generation use [profile_naming](profile_naming.py.md)
+  for template variables and the shared filename/import name.
 
 - `refresh` -> `core.minimum.client-page.plan`.
 
@@ -49,6 +54,6 @@ methods require journal intent, exact owned resources and approved operation con
 errors are typed and redact keys, URL paths, native output and source snippets.
 One writer per owned path. Product tests run only after all M1 packages integrate.
 
-AmneziaWG downloads and the browser share sheet use the same `server-client-protocol.conf` filename and accepted payload. The response CSP authorizes the embedded sharing script by hash.
+AmneziaWG downloads and the browser share sheet use the same profile name with the `.conf` extension and accepted payload. The response CSP authorizes the embedded interaction script by hash.
 
 Refresh owns separate random bearer tokens and response files for supported app and credential pairs. Revoked subscriptions are removed from the served directory.

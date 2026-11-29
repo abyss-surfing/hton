@@ -51,7 +51,9 @@ fixed `DENIAL_BODY` `Access denied` 403, never the site HTML. `www.<domain>` is
 an allowed TLS name and returns `308` to `https://<domain>{http.request.uri}`
 (D170). A REALITY name equal to the site domain uses `native_selfsteal`: HAProxy
 routes the apex to the native backend with the site as backup, and no 403 route
-is emitted for the apex.
+is emitted for the apex. `extra_site_domains` are exact additional HTTPS-only
+site names: they join the SNI allow-list, Caddy site hosts and TLS policy but
+never the VPN, client-page or subscription routes (D140).
 
 `webroot` and `prepare` consume the installer-selected document root. An
 absent selection serves the placeholder and leaves TCP/80 free. The client

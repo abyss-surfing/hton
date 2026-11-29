@@ -1115,9 +1115,15 @@ inventory. A private state file keeps stable per-credential random tokens. Caddy
 serves only exact subscription file paths from the read-only client page mount.
 
 
+The client page groups active credentials by resolved display label. Each
+user row expands to reveal per-protocol rows with separate key, file, QR and
+subscription columns. SS and VLESS URL buttons copy the accepted URL.
 Each supported active credential on the client page exposes its accepted
 payload as a separate embedded download with a protocol-specific extension and
-a locally generated collapsible PNG QR of the same payload. The renderer uses
+a locally generated collapsible PNG QR of the same payload. VLESS links use
+the same rendered profile name for the download stem, URL fragment, QR and
+subscription body. The pure `profile_naming` module
+owns template validation, variables and safe stem rendering. The renderer uses
 the vendored `qrcodegen` module in byte mode and never calls a QR service.
 
 The minimum installer’s operator menu (OR-79) resolves optional protocol IDs,

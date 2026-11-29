@@ -7,7 +7,7 @@ from pathlib import Path
 import secrets
 import socket
 import stat
-from docker import run
+from docker import NativeError, run
 from storage import InstallError
 
 
@@ -91,21 +91,40 @@ def prove(root,domain,*,port=80,owner=None):
     return Path(root)
 
 
-def select(domain, saved=None, configured=None):
+def select(domain, saved=None, configured=None, *, names=(), managed=None):
     def webroot(root, owner=None):
-        prove(Path(root),domain,owner=owner)
+        for name in dict.fromkeys((domain, *names)):
+            prove(Path(root), name, owner=owner)
         return {'mode':'webroot','webroot':str(root),'ownerUid':Path(root).stat().st_uid}
     if configured:
         owner = saved.get('ownerUid') if saved and saved.get('webroot')==str(configured) else None
+        if managed and Path(configured) == managed[0]:
+            owner = managed[1]
         return webroot(configured,owner)
+    if managed:
+        try:
+            return webroot(*managed)
+        except (OSError, InstallError):
+            pass
+    saved_connection_error = None
     if saved and saved.get('mode')=='webroot':
-        return webroot(saved['webroot'],saved.get('ownerUid'))
+        try:
+            return webroot(saved['webroot'], saved.get('ownerUid'))
+        except NativeError as error:
+            if error.operation != 'Network request' or error.code != 7:
+                raise
+            saved_connection_error = error
     with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
         try:
             listener.bind(('0.0.0.0',80))
             return {'mode':'standalone'}
-        except OSError:pass
-    for root in (Path('/var/www'),Path('/var/www/html')):
+        except OSError:
+            if saved_connection_error is not None:
+                raise InstallError(
+                    'TCP/80 is unavailable for standalone HTTP-01 and the saved webroot '
+                    'did not accept the localhost connection. Check the HTTP listener.'
+                ) from saved_connection_error
+    for root in (Path('/home/www/html'), Path('/var/www'), Path('/var/www/html')):
         try:return webroot(root)
         except (OSError,InstallError):continue
     raise InstallError('TCP/80 is occupied and no verified webroot was found. Configure core.certificates.http.webroot to the directory serving this domain, or select a supported DNS API mode; the existing HTTP service was not changed')

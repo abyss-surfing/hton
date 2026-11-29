@@ -11,17 +11,22 @@ import base64
 import copy
 import hashlib
 from ipaddress import ip_address
+import io
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import socket
+import tarfile
+import tempfile
 import time
 from urllib.parse import quote
+from urllib.request import urlopen
 
 import docker
 import ingress
-from storage import InstallError, Store, digest, document
+from storage import InstallError, Store, digest, document, parse_document
 
 PROTOCOLS = ("mtproto", "hysteria", "outline-wss", "amneziawg")
 ALIASES = {
@@ -36,13 +41,23 @@ ALIASES = {
     "awg": "amneziawg",
     "awg2": "amneziawg",
 }
-DEFAULT_CAMOUFLAGE = "www.microsoft.com"
+MTPROTO_HOST_WORDS = (
+    "amber", "birch", "brook", "cedar", "clover", "dune", "fern", "grove",
+    "harbor", "iris", "juniper", "larch", "maple", "meadow", "reed", "willow",
+)
 DEFAULT_HYSTERIA_PORT = 8443
 DEFAULT_OUTLINE_BINARY = "/opt/hton/bin/outline-ss-server"
 INTERNAL_PORTS = (40000, 49999)
 PUBLIC_UDP_PORTS = (5000, 6000)
 OUTLINE_CIPHER = "chacha20-ietf-poly1305"
+OUTLINE_USERS_FILE = "secrets/outline-users.json"
+OUTLINE_VERSION = "1.9.2"
 OUTLINE_SHA256 = "afeca868e0e65d658a53dace9128588e0a8049295b358dbdbe2015ad011513fe"
+OUTLINE_RELEASES = {
+    "x86_64": OUTLINE_SHA256,
+    "aarch64": "149eecd3f8a5fe3a0dd7c7cc4509236eed078f86adcc70845c80fee94071b23c",
+}
+OUTLINE_BINARY_LIMIT = 32 * 1024 * 1024
 AMNEZIAWG_IMAGE_ROLE = "amneziawg"
 AMNEZIAWG_INTERFACE = "hton0"
 AMNEZIAWG_CONFIG_DIR = "/etc/amnezia/amneziawg"
@@ -281,21 +296,67 @@ def _outline_web_port(state, values):
     return port
 
 
+def _stage_outline_binary(path, architecture, expected):
+    release_arch = "arm64" if architecture == "aarch64" else architecture
+    archive_name = f"outline-ss-server_{OUTLINE_VERSION}_linux_{release_arch}.tar.gz"
+    url = f"https://github.com/OutlineFoundation/tunnel-server/releases/download/v{OUTLINE_VERSION}/{archive_name}"
+    try:
+        with urlopen(url, timeout=30) as response:
+            archive = response.read(OUTLINE_BINARY_LIMIT + 1)
+        if len(archive) > OUTLINE_BINARY_LIMIT:
+            raise InstallError("Outline release archive exceeds the supported size")
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as source:
+            member = source.next()
+            while member is not None and member.name != "outline-ss-server":
+                member = source.next()
+            if member is None or not member.isfile() or not 0 < member.size <= OUTLINE_BINARY_LIMIT:
+                raise InstallError("Outline release is missing its regular executable")
+            binary = source.extractfile(member).read()
+        if hashlib.sha256(binary).hexdigest() != expected:
+            raise InstallError("Downloaded Outline binary differs from the pinned build")
+        if path != path.resolve():
+            raise InstallError("The default Outline binary path contains a symlink")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent) as temporary:
+            temporary.write(binary)
+            temporary.flush()
+            os.fchmod(temporary.fileno(), 0o755)
+            try:
+                os.link(temporary.name, path)
+            except FileExistsError:
+                pass  # Another installation may have staged it; validate it below.
+    except (OSError, EOFError, tarfile.TarError):
+        raise InstallError("Could not stage the official Outline binary; verify server access to GitHub releases") from None
+
+
 def _outline_binary(args, saved):
-    value = getattr(args, "outline_binary", None) or saved.get("binary") or DEFAULT_OUTLINE_BINARY
-    if not value:
-        raise InstallError("The pinned outline-ss-server binary path is unavailable")
-    path = Path(value)
+    supplied = getattr(args, "outline_binary", None)
+    previous = saved.get("binary")
+    default = Path(DEFAULT_OUTLINE_BINARY)
+    fallback = default.with_name(default.name + "-v" + OUTLINE_VERSION)
+    path = Path(supplied or previous or default)
+    if not supplied and not path.is_symlink():
+        if not path.exists():
+            path = default
+        if path == default and not path.is_symlink() and path.is_dir():
+            # Older Docker bind mounts could leave a directory at the executable path.
+            path = fallback
+    architecture = os.uname().machine
+    expected = OUTLINE_RELEASES.get(architecture)
+    if expected is None:
+        raise InstallError("The pinned Outline binary is unavailable for this server architecture")
+    if path in (default, fallback) and not path.exists() and not path.is_symlink():
+        _stage_outline_binary(path, architecture, expected)
     if path.is_symlink() or not path.is_file():
-        raise InstallError("Outline binary is not a regular file")
-    if path.stat().st_size > 32 * 1024 * 1024:
+        raise InstallError("Outline binary must be a regular, non-symlink file; check --outline-binary and the saved runtime path")
+    if path.stat().st_size > OUTLINE_BINARY_LIMIT:
         raise InstallError("Outline binary exceeds the supported size")
     mode = path.stat().st_mode
     if mode & 0o111 == 0 or mode & 0o444 == 0:
         raise InstallError("Outline binary must be readable and executable by the container")
     observed = hashlib.sha256(path.read_bytes()).hexdigest()
-    if observed != OUTLINE_SHA256:
-        raise InstallError("Outline binary digest differs from the pinned v1.9.2 build")
+    if observed != expected:
+        raise InstallError(f"Outline binary digest differs from the pinned v{OUTLINE_VERSION} build")
     return str(path), observed
 
 
@@ -314,7 +375,7 @@ def _outline_path(work, name):
 
 
 def _outline_users(work, native_server):
-    relative = "secrets/outline-users.json"
+    relative = OUTLINE_USERS_FILE
     users = []
     existing = work.read(relative)
     if existing is not None:
@@ -466,7 +527,9 @@ def _hysteria_password(work):
 def _hysteria_users(work, names, enable_personal):
     relative = "secrets/hysteria-users.json"
     saved = work.json(relative)
-    if saved is None and not enable_personal:
+    if saved is None and (not enable_personal
+                          or work.read("secrets/hysteria-password") is not None):
+        # A deploy roster must preserve the authentication mode of existing links.
         return {}
     if saved is None:
         saved = {}
@@ -852,10 +915,46 @@ def _write_artifact(work, directory, filename, content):
     return name
 
 
+def _snapshot_legacy_outline_users(work, state):
+    replacements = []
+    for receipt in state.get("ownedReceipts", {}).values():
+        if receipt["role"] != "outline-wss":
+            continue
+        files = receipt["files"]
+        claim = next((entry for entry in files if entry["path"] == OUTLINE_USERS_FILE), None)
+        if claim is None:
+            continue
+        content = work.read(OUTLINE_USERS_FILE)
+        if content is None or digest(content) != claim["digest"]:
+            artifact = next((entry for entry in files if re.fullmatch(
+                r"protocols/outline-[0-9a-f]{24}/outline\.yaml", entry["path"])), None)
+            if artifact is None:
+                raise InstallError("Legacy Outline receipt lacks its admitted configuration")
+            native = work.read(artifact["path"])
+            if native is None or digest(native) != artifact["digest"]:
+                raise InstallError("Admitted Outline configuration drifted; original retained")
+            try:
+                keys = parse_document(native)["services"][0]["keys"]
+                users = [{"name": key["id"], "secret": key["secret"]} for key in keys]
+            except (KeyError, IndexError, TypeError):
+                raise InstallError("Legacy Outline users could not be recovered") from None
+            content = json.dumps(users, sort_keys=True, indent=2, allow_nan=False).encode() + b"\n"
+            if digest(content) != claim["digest"]:
+                raise InstallError("Legacy Outline users differ from the admitted receipt")
+        # Keep the original digest and leave the shared registry available for planning.
+        snapshot = _write_artifact(work, "protocols/outline-users-" + digest(content),
+            "users.json", content)
+        replacements.append((claim, snapshot))
+    for claim, snapshot in replacements:
+        claim["path"] = snapshot
+
+
 def plan(config, work, state, pins, domain, native_names, enabled, args, values,
          ask, confirm, native_server=None, chain_sni=None, site_port=None,
-         migrate_native=False, bridge_gateway=None, mtg_port=None, profile_users=()):
+         migrate_native=False, bridge_gateway=None, mtg_port=None, profile_users=(),
+         site_aliases=(), interactive_mtproto=False, mtproto_zone=None):
     """Return a validated, secret-bearing plan; no native service is changed."""
+    _snapshot_legacy_outline_users(work, state)
     if chain_sni is not None:
         if not docker.valid_domain(chain_sni):
             raise InstallError("Chain SNI must be a valid lower-case DNS name")
@@ -875,20 +974,45 @@ def plan(config, work, state, pins, domain, native_names, enabled, args, values,
         if backend != "mtg":
             raise InstallError("The minimum profile supports only the mtg MTProto backend")
         saved_fact = _saved(state, "mtproto")
-        previous = settings.get("camouflageName")
-        camouflage = (chain_sni or getattr(args, "mtproto_camouflage", None)
-            or previous or saved_fact.get("camouflage") or domain)
-        if not camouflage:
-            if getattr(args, "json", False):
-                raise InstallError("MTProto camouflage domain is unavailable")
-            camouflage = ask("MTProto camouflage domain", DEFAULT_CAMOUFLAGE)
+        old = settings.get("camouflageName") or saved_fact.get("camouflage")
+        requested = getattr(args, "mtproto_camouflage", None)
+        reserved = {domain, *native_names, *site_aliases}
+        labels = domain.split(".")
+        parent = ".".join(labels[1:]) if len(labels) == 3 and labels[-1] in {"com", "net", "org"} else domain
+        zone = settings.get("camouflageZone") or mtproto_zone or parent
+        if not docker.valid_domain(zone) or (zone != domain and not domain.endswith("." + zone)):
+            raise InstallError("MTProto camouflageZone must be the site domain or a configured parent DNS zone")
+        suffix = "." + zone
+        def available_name(name):
+            return (isinstance(name, str) and docker.valid_domain(name)
+                and name.endswith(suffix) and name not in reserved and "." not in name[:-len(suffix)])
+
+        selection_path = "protocols/mtproto-host-" + digest((domain + "\0" + zone).encode())[:24] + ".json"
+        remembered = work.json(selection_path) if not chain_sni and not requested else None
+        reuse = (not available_name(old) and isinstance(remembered, dict)
+            and remembered.get("previous") == old and available_name(remembered.get("hostname")))
+        camouflage = chain_sni or requested or (remembered["hostname"] if reuse else old)
+        choose_name = not chain_sni and not requested and not available_name(camouflage)
+        if choose_name:
+            available = [word + suffix for word in MTPROTO_HOST_WORDS if word + suffix not in reserved]
+            if not available and not interactive_mtproto:
+                raise InstallError("No MTProto hostname is available under the HTON domain")
+            camouflage = secrets.choice(available) if available else ""
+            if interactive_mtproto:
+                label = "MTProto hostname (Enter to accept, or enter your own subdomain)"
+                if old:
+                    label = "Replace saved MTProto hostname and reissue client links. " + label
+                camouflage = ask(label, camouflage)
+                if camouflage and "." not in camouflage:
+                    camouflage += suffix
         if not docker.valid_domain(camouflage):
             raise InstallError("MTProto camouflage must be a valid lower-case DNS name")
-        if (camouflage in native_names and camouflage != chain_sni) or (camouflage == domain and not chain_sni):
-            raise InstallError("MTProto camouflage must differ from the site and REALITY SNI")
-        old = previous or saved_fact.get("camouflage")
-        if old and camouflage != old:
+        if not chain_sni and not available_name(camouflage):
+            raise InstallError("Set --mtproto-camouflage to an unused hostname directly under the configured MTProto zone")
+        if old and camouflage != old and not (reuse or (choose_name and interactive_mtproto)):
             _confirm(confirm, "Change MTProto camouflage", old, camouflage)
+        if not chain_sni and not reuse and camouflage != old:
+            work.save(selection_path, {"previous": old, "hostname": camouflage})
         settings.update({"backend": "mtg", "camouflageName": camouflage})
         port = mtg_port if mtg_port is not None else _mtproto_port(state, values)
         _positive_port(port, "MTProto port")
@@ -901,7 +1025,7 @@ def plan(config, work, state, pins, domain, native_names, enabled, args, values,
             except OSError:
                 raise InstallError("Docker bridge gateway must be an IPv4 address")
             bind = bridge_gateway
-        fronting = (state.get("sitePort") or site_port or 9443) if chain_sni else None
+        fronting = state.get("sitePort") or site_port or 9443
         secret, secret_file = _mtg_secret(work, pins["mtg"], camouflage)
         content = mtg_config(secret, port, fronting, bind)
         directory = "protocols/mtproto-" + digest(content)[:24]
@@ -909,7 +1033,7 @@ def plan(config, work, state, pins, domain, native_names, enabled, args, values,
         result["mtproto"] = {"camouflage": camouflage, "port": port, "bind": bind,
             "secret": secret, "server": chain_sni or domain, "directory": directory,
             "files": [filename], "secretFile": secret_file,
-            "digest": digest(content + secret.encode())}
+            "fronting": True, "digest": digest(content + secret.encode())}
         facts["mtproto"] = {"camouflage": camouflage, "port": port,
             "secretDigest": digest(secret.encode())}
         if bind != "127.0.0.1":
@@ -962,9 +1086,7 @@ def plan(config, work, state, pins, domain, native_names, enabled, args, values,
         result["outline"] = {"secret": secret, "users": users, "tcpPath": tcp_path,
             "udpPath": udp_path, "webPort": web_port, "metricsPort": metrics_port,
             "binary": binary, "host": chain_sni or domain, "directory": directory,
-            "files": [filename, "secrets/outline-users.json",
-                "secrets/outline-tcp-path", "secrets/outline-udp-path"],
-            "secretFile": "secrets/outline-users.json",
+            "files": [filename, "secrets/outline-tcp-path", "secrets/outline-udp-path"],
             "digest": digest(content + json.dumps(users, sort_keys=True).encode())}
         facts["outline-wss"] = {"webPort": web_port, "metricsPort": metrics_port,
             "binary": binary, "binaryDigest": binary_digest,

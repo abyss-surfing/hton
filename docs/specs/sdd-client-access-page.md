@@ -1,6 +1,6 @@
 # SDD client access page — passwordless client-key delivery
 
-Authority: OR-45/OR-49, D146–D147, D154, D157. M1 read-only addition, not
+Authority: OR-45/OR-49/OR-85, D146–D147, D154, D157, D184. M1 read-only addition, not
 admin/accounts/API work. Existing Caddy serves an immutable client-only page.
 Contract/file ownership: [implementation plan](../plans/INSTALLATION-IMPLEMENTATION.md),
 [file graph](../sdd/INSTALLATION-FILE-GRAPH.md), config and INTERFACES.
@@ -21,6 +21,9 @@ Install distinguishes absent from empty:
   at least 128 bits) and persists it as `core.clientAccessPage.path` in the runtime
   config and then in `.secrets/profile.yml`. Reinstall, renew and `-q` preserve the
   saved value and never generate a second one.
+- **Profile import** retains the saved installation path even when a delivered
+  profile omits the path or contains an older value. An explicit empty path
+  in the profile still disables the route.
 - **explicit empty `path: ""`** is a deliberate opt-out. It disables the route and
   removes the generated artifact; no automatic generation may override it.
 - **`--rotate-client-page`** replaces an existing path with a fresh CSPRNG segment
@@ -77,19 +80,40 @@ public only on this explicitly enabled bearer route. The full URL is written to 
 private `.secrets/share/client-page.md` and is printed by a successful install
 in the local human summary (OR-64); JSON output and logs never contain it.
 
-Each active supported row embeds its own download from the accepted client
-payload, named `server-client-protocol.ext`. The extensions are `.vpn` for
+Use one table with one initially collapsed row per resolved display label.
+Sort by case-folded display label. Private `hiddenUsers` entries omit a
+user's credentials and subscriptions from the page without revoking access.
+The deprecated private `keyLabel` preserves the old download and URL naming
+when configured without `nameTemplate`.
+Selecting the row reveals its credentials in the Protocol, Key, File, QR and
+Subscriptions columns. An `ss://` or `vless://` URL acts as a copy button and
+reports clipboard success or offers manual copying by selecting the key.
+
+Each active supported credential embeds its own download from the accepted client
+payload. By default, the file stem and VLESS import label use
+`{domain_alias}-{server}-{protocol}`. The private profile's
+`root.core.clientAccessPage.domainAliases` maps base domains such as
+`example.com` to aliases. Lookup ignores domain case. With no alias, the
+base site domain loses its dots. `server` comes from `root.instance.name`
+and defaults to `hton`. Set `root.core.clientAccessPage.nameTemplate` to
+a custom template using `{domain_alias}`, `{domain}`, `{server}`,
+`{protocol}`, `{client}` or `{credential}`. The client variable uses the
+client name or display label, and the credential variable uses the stable ID.
+The naming library validates templates and makes the rendered name safe for
+filenames. VLESS uses the same stem in downloads, clipboard links, QR codes
+and subscriptions. Other protocol payloads keep their existing format.
+
+The extensions are `.vpn` for
 Amnezia, `.conf` for AmneziaWG, `.hy2` for Hysteria2, `.txt` for the Telegram
 MTProto link, `.yaml` for Outline WSS, and `.vless` for VLESS. Browsers that
 support sharing the file open the system share sheet with the same content
 and filename. The complete HTML remains subject to the page byte limit.
 
-Each active row also shows a QR icon. The renderer encodes the exact accepted
+The QR column shows a disclosure control when the payload fits. The renderer encodes the exact accepted
 payload locally as a compact data-URI PNG (byte mode, medium error correction,
-4-module quiet zone) and places it in a collapsed disclosure block; clicking the
-icon expands a larger QR. No third-party QR service, external request or extra
-script is used, and the CSP admits only `data:` images. A payload beyond the QR
-byte capacity keeps its row and omits the QR.
+4-module quiet zone) and embeds it in the HTML before publication. Clicking the
+control reveals the image. The CSP admits only `data:` images. A payload beyond
+the QR byte capacity keeps its row and omits the QR.
 
 For each accepted VLESS or Hysteria2 credential, publish separate subscriptions for Incy and Happ. The Incy subscription also supports an accepted AmneziaWG configuration as a raw configuration body. Each subscription returns only the credential for its row. Subscribers with duplicate protocol credential IDs or shared authentication keys are excluded from subscription publication, even if their display labels differ. A CSPRNG generates a 192-bit bearer token per credential and app. The token persists across refreshes and credential updates. Removing the credential, disabling publication or rotating the page withdraws the old URLs on refresh.
 
@@ -106,7 +130,7 @@ symlink, directory listing or a generic /share endpoint. Existing site data is n
 modified. Enable/disable and artifact switch are admitted with the same generation.
 
 Set `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex,
-nofollow, noarchive`, `X-Content-Type-Options: nosniff`, and CSP that permits the inline file-sharing script by SHA-256 hash and the page's inline styles. External resources and frames are blocked. The page uses no CDN, analytics or third-party QR service. No robots.txt/sitemap link that would advertise the secret URL. No route
+nofollow, noarchive`, `X-Content-Type-Options: nosniff`, and CSP that permits the inline page interaction script by SHA-256 hash and the page's inline styles. External resources and frames are blocked. The page uses no CDN, analytics or third-party QR service. No robots.txt/sitemap link that would advertise the secret URL. No route
 access log, key-bearing error/log/body snippet, or automatic URL print by install.
 These reduce accidental exposure but do not erase browser history or revoke copies.
 The URL is a shared bearer secret and the owner-selected short path can be guessed;
@@ -142,7 +166,11 @@ External Amnezia edits do not use HTON's lock. Page is explicitly a generated
 snapshot, not a live API. Include generation time/coverage on the page. A bounded
 local client-page refresh timer reconciles exact accepted native credential state,
 withdraws the route/artifact on unknown/conflicting state, and never changes VPN
-configuration. Interval is `core.clientAccessPage.refreshSeconds` (default 60,
+configuration. The timer takes the installation lock before reading inventory
+and skips its tick when that lock is busy. Install and renewal publish their
+own accepted snapshot. An explicit install reports contention and waits through
+the maintenance service's startup timeout if a task already owns the lock.
+Interval is `core.clientAccessPage.refreshSeconds` (default 60,
 range 10–3600); no public network requests. A key revoked in the native backend
 already stops working; snapshot omission/label updates may lag until refresh.
 OR-61/D167: page availability is owned by `core.clientAccessPage` path/refresh

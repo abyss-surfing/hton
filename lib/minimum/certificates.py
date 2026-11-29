@@ -281,7 +281,18 @@ def ensure(config: Store, work: Store, state: dict, pins: dict, domain: str, ema
     if http_settings is not None and not isinstance(http_settings, dict):
         raise InstallError("core.certificates.http must be a configuration mapping")
     if challenge == "http-01":
-        http = http_challenge.select(domain, state.get("httpChallenge"), (http_settings or {}).get("webroot"))
+        managed_webroot = None
+        site = (state.get("activeIngress") or {}).get("site")
+        if site:
+            active = owned(state, site, "site", work)
+            for mount in active.get("Mounts", []):
+                if (mount.get("Type") == "bind" and mount.get("Destination") == "/site"
+                        and mount.get("RW") is False):
+                    webroot = Path(mount["Source"])
+                    managed_webroot = (webroot, webroot.stat().st_uid)
+                    break
+        http = http_challenge.select(domain, state.get("httpChallenge"),
+            (http_settings or {}).get("webroot"), names=names, managed=managed_webroot)
         if http["mode"] == "standalone":
             require_http_port()
         else:

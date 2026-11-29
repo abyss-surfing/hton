@@ -204,7 +204,7 @@ future schemaVersion 2 shares these core shapes without enabling deferred featur
 | Configuration owner | Field / type | Meaning / activation condition |
 |---|---|---|
 | root instance.label | Optional printable display label, 1–64 chars | App connection name prefix; native fragment is `<label> XRay` or `XRay`, overridden by `clientAccessPage.names` |
-| root core.edge | domains: ordered exact DNS names | First is canonical website apex; no product-specific defaults |
+| root core.edge | domains: ordered exact DNS names | First is the canonical website apex; later entries are exact additional HTTPS-only site names; no product-specific defaults |
 | root core.edge | hostPolicy.wildcardZone: DNS base | Explicitly owned one-label wildcard zone; instance example.com |
 | root core.edge | hostPolicy.redirectTarget: canonical HTTPS root URL | Must equal the configured apex root; fixed target, no request reflection |
 | root core.edge | hostPolicy.unknown: const reject | Names outside exact assignments/covered wildcard close at edge |
@@ -282,7 +282,9 @@ names only after valid certificate coverage and reviewed client overlap/cutover.
 ### Optional client page — OR-45/OR-49
 
 `core.clientAccessPage` is a closed root object: `path: string` absent by default,
-`names: mapping CredentialId -> string` default empty, `refreshSeconds: integer`
+`names: mapping CredentialId -> string` default empty, optional private
+`hiddenUsers`, `domainAliases`, `nameTemplate`, and legacy `keyLabel`.
+`refreshSeconds: integer` is
 default 60 (10–3600). Path is a single case-sensitive segment validated by
 sdd-client-access-page; the secret URL is never derived from domain/host/client
 names and is never logged. An absent `path` means publication is enabled and the

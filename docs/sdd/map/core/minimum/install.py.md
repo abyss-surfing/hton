@@ -169,9 +169,11 @@ _prune_logs removes archived `minimum.log.*` files whose first entry (or mtime)
 is older than seven days. Pruning skips symlinks and never blocks the VPN.
 
 load_site_inputs merges only absent site/email from source bootstrap, prompts for
-remaining missing inputs and preserves saved installed values. save_site_inputs
-persists validated root/domain/email before native consent. Installed target drift
-blocks; units and recovery bind the selected protected deployment root.
+remaining missing inputs and preserves saved installed values. The first
+`core.edge.domains` entry is the canonical site; later entries are validated
+exact additional HTTPS-only site names. save_site_inputs persists the validated
+root/domain list/email before native consent. Installed target drift blocks;
+units and recovery bind the selected protected deployment root.
 
 consent shows the exact resource and change in a readable multi-line summary,
 then asks Continue [y/N]. Explicit y/yes returns the internally bound scope digest;
